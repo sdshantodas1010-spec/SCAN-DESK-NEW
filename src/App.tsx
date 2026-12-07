@@ -10,25 +10,16 @@ import {
   CreditCard,
   FileArchive,
   FileDown,
-  FileImage,
-  FileOutput,
   FilePlus2,
   FileStack,
-  FileText,
   FolderOpen,
-  Gauge,
   GraduationCap,
-  Layers,
   LayoutGrid,
   List,
   Loader2,
-  Lock,
-  MoveHorizontal,
-  PenTool,
   QrCode,
   RotateCcw,
   ScanText,
-  Scissors,
   Search,
   Share2,
   Trash2,
@@ -126,7 +117,7 @@ const LazyFallback = () => (
   </div>
 );
 
-const CATEGORIES: DocCategory[] = ['All', 'Receipts', 'Contracts', 'ID Cards', 'Notes'];
+const CATEGORIES: DocCategory[] = ['All', 'Notes', 'Assignments', 'PDFs', 'ID Cards'];
 
 function formatDate(ts: number): string {
   const diffMin = Math.floor((Date.now() - ts) / 60000);
@@ -182,9 +173,9 @@ export default function App() {
     if (typeof window === 'undefined') return 'documents';
     const params = new URLSearchParams(window.location.search);
     const v = params.get('view') as ActiveView | null;
+    if (v === 'tools') return 'documents';
     if (
       v === 'documents' ||
-      v === 'tools' ||
       v === 'ocr' ||
       v === 'study' ||
       v === 'id-sign' ||
@@ -192,7 +183,7 @@ export default function App() {
     ) {
       return v;
     }
-    if (params.get('tool')) return 'tools';
+    if (params.get('tool')) return 'documents';
     return 'documents';
   });
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
@@ -227,6 +218,7 @@ export default function App() {
 
   const quickSmartDropRef = useRef<HTMLInputElement | null>(null);
   const quickPdfImportRef = useRef<HTMLInputElement | null>(null);
+  const pdfToolsSectionRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
 
   // Command Palette, Global Smart Drop & Atelier Interactive Showcase
@@ -258,8 +250,41 @@ export default function App() {
   } | null>(null);
   const [preloadedStudySource, setPreloadedStudySource] =
     useState<PreloadedStudySource | null>(null);
-  const [deskCompareSplit, setDeskCompareSplit] = useState(50);
-  const [enhancedSamplePreview, setEnhancedSamplePreview] = useState<string | null>(null);
+  const [scanDeskFocus, setScanDeskFocus] = useState<
+    'all' | 'pdf-tools' | 'vault' | 'utilities'
+  >('all');
+
+  const openPdfToolInScanDesk = (tool: PdfToolTab) => {
+    setEditingDocId(null);
+    setSelectedDocIds([]);
+    setConfirmEmptyTrash(false);
+    setScanDeskFocus((prev) => (prev === 'vault' || prev === 'utilities' ? 'all' : prev));
+    setPdfToolTarget(tool);
+    setActiveView('documents');
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        pdfToolsSectionRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      }, 60);
+    });
+  };
+
+  // Scroll to embedded PDF tools section if opened with ?tool=... or ?view=tools
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tool') || params.get('view') === 'tools') {
+      const timer = setTimeout(() => {
+        pdfToolsSectionRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      }, 250);
+      return () => clearTimeout(timer);
+    }
+  }, []);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -294,37 +319,6 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalKey);
     return () => window.removeEventListener('keydown', handleGlobalKey);
-  }, []);
-
-  // Pre-compute live optical warp + Super-Magic proof for Interactive Workbench Showcase
-  useEffect(() => {
-    let active = true;
-    const sampleUrl = '/src/assets/images/sample_invoice_desk_1796496396693.jpg';
-    const sampleCorners: [Point, Point, Point, Point] = [
-      { x: 0.23, y: 0.25 },
-      { x: 0.77, y: 0.26 },
-      { x: 0.90, y: 0.79 },
-      { x: 0.18, y: 0.81 },
-    ];
-    perspectiveWarp(sampleUrl, sampleCorners, 0)
-      .then((warped) =>
-        applyScanFilterAndOverlays(warped.dataUrl, {
-          filter: 'magic',
-          brightness: 4,
-          contrast: 8,
-          signatures: [],
-          watermark: { ...DEFAULT_WATERMARK },
-        })
-      )
-      .then((enhanced) => {
-        if (active) setEnhancedSamplePreview(enhanced.dataUrl);
-      })
-      .catch(() => {
-        // Keep clean fallback preview if canvas decode is skipped
-      });
-    return () => {
-      active = false;
-    };
   }, []);
 
   // Hydrate from IndexedDB & auto-purge expired >30-day Trash items
@@ -368,9 +362,17 @@ export default function App() {
             const merged = new Map<string, ScanDocument>();
             for (const d of localDocs) merged.set(d.id, d);
             for (const cd of cloudDocs) {
-              const existing = merged.get(cd.id);
-              if (!existing || cd.updatedAt > existing.updatedAt) {
-                merged.set(cd.id, cd);
+              const rawCat = String(cd.category);
+              const normalizedCat: ScanDocument['category'] =
+                rawCat === 'Notes' || rawCat === 'Assignments' || rawCat === 'PDFs' || rawCat === 'ID Cards'
+                  ? rawCat
+                  : rawCat === 'Contracts'
+                  ? 'PDFs'
+                  : 'Notes';
+              const cleanDoc = { ...cd, category: normalizedCat };
+              const existing = merged.get(cleanDoc.id);
+              if (!existing || cleanDoc.updatedAt > existing.updatedAt) {
+                merged.set(cleanDoc.id, cleanDoc);
               }
             }
             return Array.from(merged.values()).sort(
@@ -446,13 +448,15 @@ export default function App() {
   const categoryCounts = useMemo(() => {
     const counts: Record<DocCategory, number> = {
       All: activeDocuments.length,
-      Receipts: 0,
-      Contracts: 0,
-      'ID Cards': 0,
       Notes: 0,
+      Assignments: 0,
+      PDFs: 0,
+      'ID Cards': 0,
     };
     for (const d of activeDocuments) {
-      counts[d.category] = (counts[d.category] || 0) + 1;
+      const normalized =
+        d.category in counts ? d.category : ('Notes' as Exclude<DocCategory, 'All'>);
+      counts[normalized] = (counts[normalized] || 0) + 1;
     }
     return counts;
   }, [activeDocuments]);
@@ -741,7 +745,7 @@ export default function App() {
     const newDoc: ScanDocument = {
       id: `doc-${Date.now()}`,
       title: file.name.replace(/\.pdf$/i, ''),
-      category: 'Contracts',
+      category: 'PDFs',
       createdAt: Date.now(),
       updatedAt: Date.now(),
       pages: builtPages,
@@ -964,7 +968,11 @@ export default function App() {
       {!isEmbedMode && !activeEditingDoc && (
         <WorkspaceSidebar
           activeView={activeView}
-          activePdfTool={activeView === 'tools' ? pdfToolTarget : undefined}
+          activePdfTool={
+            activeView === 'documents' || activeView === 'tools'
+              ? pdfToolTarget
+              : undefined
+          }
           selectedCategory={selectedCategory}
           categoryCounts={categoryCounts}
           trashCount={trashedDocuments.length}
@@ -977,15 +985,9 @@ export default function App() {
             setEditingDocId(null);
             setSelectedDocIds([]);
             setConfirmEmptyTrash(false);
-            setActiveView(v);
+            setActiveView(v === 'tools' ? 'documents' : v);
           }}
-          onOpenPdfTool={(tool) => {
-            setEditingDocId(null);
-            setSelectedDocIds([]);
-            setConfirmEmptyTrash(false);
-            setPdfToolTarget(tool);
-            setActiveView('tools');
-          }}
+          onOpenPdfTool={openPdfToolInScanDesk}
           onSelectCategory={setSelectedCategory}
           onStartScan={() => {
             setAppendTargetDocId(null);
@@ -1014,8 +1016,9 @@ export default function App() {
               setEditingDocId(null);
               setSelectedDocIds([]);
               setConfirmEmptyTrash(false);
-              setActiveView(v);
+              setActiveView(v === 'tools' ? 'documents' : v);
             }}
+            onOpenPdfSection={() => openPdfToolInScanDesk(pdfToolTarget)}
             onStartScan={() => {
               setAppendTargetDocId(null);
               setCameraModalMode('document');
@@ -1056,15 +1059,15 @@ export default function App() {
         ) : (
           <main className="flex-1">
             {activeView === 'documents' && (
-              <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-12 space-y-6">
-                {/* Tactile Paper Atelier Workbench Hero */}
-                <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-[1.3fr_1fr]">
-                  {/* Left: Editorial Action Surface & Precision Shortcut Strip */}
-                  <div className="p-5 sm:p-6 flex flex-col justify-between gap-5">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-12 space-y-7">
+                {/* Unified Student ScanDesk Hero + Study with AI Quick Launch */}
+                <section className="grid grid-cols-1 xl:grid-cols-[1.38fr_1fr] gap-5 items-stretch">
+                  {/* Left: Clean Scan & Import Surface */}
+                  <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between gap-5">
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono uppercase tracking-[0.14em] text-teal-700 dark:text-teal-400 font-semibold">
-                          Optical Atelier · Offline-Ready
+                        <span className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                          ScanDesk Vault · Student Document &amp; PDF Studio
                         </span>
                         <div className="flex items-center gap-2 lg:hidden">
                           {!currentUser && (
@@ -1084,12 +1087,12 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div>
-                        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                      <div className="max-w-xl">
+                        <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
                           {t(language, 'heroTitle')}
                         </h1>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                          {t(language, 'dropDeskHint')}
+                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                          {t(language, 'heroSubtitle')}
                         </p>
                       </div>
 
@@ -1153,12 +1156,12 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Quick Capture Mode Strip */}
-                    <div className="pt-4 border-t border-stone-200 dark:border-slate-800 grid grid-cols-2 gap-2">
+                    {/* Student Capture Modes */}
+                    <div className="pt-4 border-t border-stone-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[
                         {
                           label: t(language, 'bookScan'),
-                          sub: 'Interactive L+R split',
+                          sub: 'L+R Page Split',
                           icon: BookOpen,
                           action: () => setCameraModalMode('book'),
                         },
@@ -1170,15 +1173,15 @@ export default function App() {
                         },
                         {
                           label: t(language, 'idCard'),
-                          sub: 'Front/Back & QR',
+                          sub: 'Front & Back A4',
                           icon: CreditCard,
                           action: () => setCameraModalMode('id-card'),
                         },
                         {
-                          label: t(language, 'studyCard'),
-                          sub: t(language, 'studyCardDesc'),
-                          icon: GraduationCap,
-                          action: () => setActiveView('study'),
+                          label: t(language, 'ocrText'),
+                          sub: 'Bangla + English',
+                          icon: ScanText,
+                          action: () => setActiveView('ocr'),
                         },
                       ].map((tool) => {
                         const Icon = tool.icon;
@@ -1187,7 +1190,7 @@ export default function App() {
                             key={tool.label}
                             type="button"
                             onClick={tool.action}
-                            className="p-2.5 rounded-xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-teal-500 text-left transition-colors cursor-pointer group flex items-center gap-2.5"
+                            className="p-2.5 rounded-xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-teal-500 text-left studio-lift cursor-pointer flex items-center gap-2"
                           >
                             <Icon className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
                             <div className="min-w-0">
@@ -1204,185 +1207,85 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Right: Interactive Before/After Optical Proof */}
-                  <div className="border-t lg:border-t-0 lg:border-l border-stone-200 dark:border-slate-800 bg-stone-100/75 dark:bg-[#090d14] p-4 sm:p-5 flex flex-col justify-between gap-3">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-700 dark:text-slate-200">
-                        Optical Desk Proof
-                      </span>
-                      <span className="font-mono text-slate-500 dark:text-slate-400">
-                        Raw Desk ↔ Clean Scan
-                      </span>
-                    </div>
-
-                    <div className="relative aspect-[4/3] w-full rounded-xl overflow-hidden border border-stone-300 dark:border-slate-800 bg-slate-900 select-none">
-                      {/* Base Layer: Angled Raw Desk Capture */}
+                  {/* Right: Study with AI Quick Launch Card */}
+                  <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between">
+                    <div className="relative h-40 bg-slate-900 overflow-hidden">
                       <img
-                        src="/src/assets/images/sample_invoice_desk_1796496396693.jpg"
-                        alt="Raw desk invoice before perspective correction"
+                        src="/src/assets/images/study_ai_academy_1796666831233.jpg"
+                        alt="Study with AI university desk with notes and textbooks"
                         referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover"
+                        className="w-full h-full object-cover"
                       />
-
-                      {/* Clipped Right Layer: Flattened Super-Magic Scan */}
-                      <div
-                        className="absolute inset-0 overflow-hidden bg-white"
-                        style={{ clipPath: `inset(0 0 0 ${deskCompareSplit}%)` }}
-                      >
-                        <img
-                          src={
-                            enhancedSamplePreview ||
-                            '/src/assets/images/sample_invoice_desk_1796496396693.jpg'
-                          }
-                          alt="Flattened Super-Magic optical scan"
-                          referrerPolicy="no-referrer"
-                          className={`w-full h-full object-contain ${
-                            enhancedSamplePreview ? '' : 'grayscale contrast-150 brightness-110'
-                          }`}
-                        />
-                      </div>
-
-                      {/* Divider & Drag Handle */}
-                      <div
-                        className="absolute top-0 bottom-0 w-0.5 bg-teal-400 pointer-events-none"
-                        style={{ left: `${deskCompareSplit}%` }}
-                      >
-                        <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-7 h-7 rounded-full bg-teal-600 text-white border-2 border-white shadow-md flex items-center justify-center">
-                          <MoveHorizontal className="w-3.5 h-3.5" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex items-end justify-between p-4">
+                        <div>
+                          <div className="text-[11px] font-medium text-teal-300">
+                            Genesis22 · 1st Year 2nd Semester Ready
+                          </div>
+                          <h2 className="text-base font-bold text-white leading-tight">
+                            Study with AI
+                          </h2>
                         </div>
+                        <GraduationCap className="w-5 h-5 text-teal-300 shrink-0" />
                       </div>
-
-                      <input
-                        type="range"
-                        min={8}
-                        max={92}
-                        value={deskCompareSplit}
-                        onChange={(e) => setDeskCompareSplit(Number(e.target.value))}
-                        aria-label="Compare raw desk capture and flattened optical scan"
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
-                      />
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>Slide to inspect warp &amp; shadow cleanup</span>
-                      {activeDocuments.some((d) => d.id === 'doc-sample-invoice') && (
-                        <button
-                          type="button"
-                          onClick={() => setEditingDocId('doc-sample-invoice')}
-                          className="font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                        >
-                          Open Sample →
-                        </button>
-                      )}
+                    <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Pick any 1st Year 2nd Semester course topic or lecture scan to generate Notes, MCQ Quizzes, Written Exams, and Oral Viva Boards with instant AI Khata grading.
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('study')}
+                        className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm whitespace-nowrap"
+                      >
+                        <GraduationCap className="w-4 h-4" />
+                        <span>Open Study with AI</span>
+                      </button>
                     </div>
                   </div>
                 </section>
 
-                {/* Organized Student Hub: Direct ScanDesk PDF Tools + Study with AI */}
-                <section className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr] gap-4">
-                  {/* Direct PDF & Scanner Suite */}
-                  <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                          ScanDesk — Direct Student PDF &amp; Scan Tools
-                        </h2>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Every essential PDF &amp; portal tool in 1 click, 100% browser-private.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPdfToolTarget('embed');
-                          setActiveView('tools');
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-[11px] font-semibold text-teal-700 dark:text-teal-400 whitespace-nowrap cursor-pointer"
-                      >
-                        Genesis22 Embeds →
-                      </button>
+                {/* Clean Workspace Section Switcher & Student Utilities Bar */}
+                <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-200/75 dark:bg-[#111827] border border-stone-200/80 dark:border-slate-800 rounded-xl w-fit">
+                      {(
+                        [
+                          { id: 'all', label: 'All Workspace' },
+                          { id: 'pdf-tools', label: 'PDF Tools (10)' },
+                          { id: 'vault', label: `My Vault (${activeDocuments.length})` },
+                          { id: 'utilities', label: 'Portal & Embeds' },
+                        ] as const
+                      ).map((tab) => {
+                        const active = scanDeskFocus === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setScanDeskFocus(tab.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {activeDocuments.length} docs ·{' '}
+                      {activeDocuments.reduce((acc, d) => acc + d.pages.length, 0)} pages ·{' '}
+                      {currentUser ? 'Cloud Vault Synced' : 'Local Browser Vault'}
+                    </div>
+                  </div>
+
+                  {(scanDeskFocus === 'all' || scanDeskFocus === 'utilities') && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-stone-200/70 dark:border-slate-800/80">
                       {[
-                        {
-                          label: 'Merge PDF',
-                          sub: 'Combine files',
-                          icon: Layers,
-                          action: () => {
-                            setPdfToolTarget('merge');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'Image to PDF',
-                          sub: 'JPG / PNG to PDF',
-                          icon: FileImage,
-                          action: () => {
-                            setPdfToolTarget('img2pdf');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'PDF to Image',
-                          sub: 'Pages to JPG/ZIP',
-                          icon: FileOutput,
-                          action: () => {
-                            setPdfToolTarget('pdf2img');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'Protect PDF',
-                          sub: 'Password lock',
-                          icon: Lock,
-                          action: () => {
-                            setPdfToolTarget('protect');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'Compress PDF',
-                          sub: 'Target ≤ 500 KB',
-                          icon: Gauge,
-                          action: () => {
-                            setPdfToolTarget('compress');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'Split PDF',
-                          sub: 'Extract pages',
-                          icon: Scissors,
-                          action: () => {
-                            setPdfToolTarget('split');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'Fill & Sign PDF',
-                          sub: 'Vector signature',
-                          icon: PenTool,
-                          action: () => {
-                            setPdfToolTarget('fillsign');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: 'PDF to Word/Text',
-                          sub: 'Extract .doc / .txt',
-                          icon: FileText,
-                          action: () => {
-                            setPdfToolTarget('pdf2text');
-                            setActiveView('tools');
-                          },
-                        },
-                        {
-                          label: t(language, 'ocrText'),
-                          sub: 'Bangla + English',
-                          icon: ScanText,
-                          action: () => setActiveView('ocr'),
-                        },
                         {
                           label: 'Portal 300×300',
                           sub: 'Photo ≤ 100 KB',
@@ -1391,15 +1294,21 @@ export default function App() {
                         },
                         {
                           label: '1-Click App Pack',
-                          sub: 'Photo + PDF bundle',
+                          sub: 'Photo + Sig + PDF',
                           icon: FileArchive,
                           action: () => setActiveView('id-sign'),
                         },
                         {
-                          label: 'Smart Scan',
-                          sub: 'Auto crop & Magic',
-                          icon: Camera,
-                          action: () => setCameraModalMode('document'),
+                          label: 'OCR & Translate',
+                          sub: 'Bangla + English',
+                          icon: ScanText,
+                          action: () => setActiveView('ocr'),
+                        },
+                        {
+                          label: 'Genesis22 Embeds',
+                          sub: 'Direct PDF widgets',
+                          icon: LayoutGrid,
+                          action: () => openPdfToolInScanDesk('embed'),
                         },
                       ].map((tool) => {
                         const Icon = tool.icon;
@@ -1408,10 +1317,10 @@ export default function App() {
                             key={tool.label}
                             type="button"
                             onClick={tool.action}
-                            className="p-2.5 rounded-xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-teal-500 text-left transition-colors cursor-pointer flex items-center gap-2.5"
+                            className="p-2.5 rounded-xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-teal-500 text-left studio-lift cursor-pointer flex items-center gap-2.5"
                           >
-                            <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
-                              <Icon className="w-3.5 h-3.5" />
+                            <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                              <Icon className="w-4 h-4" />
                             </div>
                             <div className="min-w-0">
                               <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
@@ -1425,54 +1334,46 @@ export default function App() {
                         );
                       })}
                     </div>
-                  </div>
-
-                  {/* Dedicated Study with AI Section Card */}
-                  <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono uppercase tracking-[0.12em] text-teal-700 dark:text-teal-400 font-semibold">
-                          Genesis22 · University Hub
-                        </span>
-                        <GraduationCap className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-                      </div>
-                      <div>
-                        <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                          Study with AI
-                        </h2>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                          Upload lecture slides or scanned notes for structured summaries, AI Professor Q&amp;A, 3-tier university MCQs, and timed MCQ + written exams with instant khata grading.
-                        </p>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-slate-700 dark:text-slate-300">
-                        <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 truncate">
-                          • Smart Notes &amp; Formulas
-                        </div>
-                        <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 truncate">
-                          • AI Professor Mentor
-                        </div>
-                        <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 truncate">
-                          • Basic / Inter / Hard MCQ
-                        </div>
-                        <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 truncate">
-                          • Timed Exam &amp; Grading
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('study')}
-                      className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
-                    >
-                      <GraduationCap className="w-4 h-4" />
-                      <span>Open Study with AI</span>
-                    </button>
-                  </div>
+                  )}
                 </section>
 
+                {/* Complete PDF Tools Suite embedded directly inside ScanDesk */}
+                {(scanDeskFocus === 'all' || scanDeskFocus === 'pdf-tools') && (
+                  <section id="scandesk-pdf-tools" ref={pdfToolsSectionRef}>
+                    <Suspense fallback={<LazyFallback />}>
+                      <PdfToolsView
+                        embeddedInScanDesk
+                        documents={activeDocuments}
+                        savedSignatures={savedSignatures}
+                        onSaveSignature={(sig) =>
+                          setSavedSignatures((prev) => [sig, ...prev.slice(0, 11)])
+                        }
+                        initialTool={pdfToolTarget}
+                        onToolChange={setPdfToolTarget}
+                        preloadedPdf={preloadedPdfForTools}
+                        onImportPdfAsDocument={async (title, renderedPages) => {
+                          const pages = await Promise.all(
+                            renderedPages.map((pg) => buildPageFromImage(pg.dataUrl, false))
+                          );
+                          const newDoc: ScanDocument = {
+                            id: `doc-${Date.now()}`,
+                            title,
+                            category: 'PDFs',
+                            createdAt: Date.now(),
+                            updatedAt: Date.now(),
+                            pages,
+                          };
+                          setDocuments((prev) => [newDoc, ...prev]);
+                          setEditingDocId(newDoc.id);
+                        }}
+                      />
+                    </Suspense>
+                  </section>
+                )}
+
                 {/* Document Library Controls */}
-                <section className="space-y-4">
+                {(scanDeskFocus === 'all' || scanDeskFocus === 'vault') && (
+                  <section className="space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-x-auto">
                       {CATEGORIES.map((cat) => {
@@ -1625,7 +1526,7 @@ export default function App() {
                                   setEditingDocId(doc.id);
                                 }
                               }}
-                              className={`relative group bg-[#faf9f5] dark:bg-[#111622] rounded-xl border overflow-hidden transition-colors cursor-pointer flex flex-col ${
+                              className={`relative group bg-[#faf9f5] dark:bg-[#111622] rounded-xl border overflow-hidden studio-lift cursor-pointer flex flex-col ${
                                 isSelected
                                   ? 'border-teal-600 ring-2 ring-teal-500/25'
                                   : 'border-stone-200 dark:border-slate-800 hover:border-teal-500 dark:hover:border-teal-500'
@@ -1688,6 +1589,23 @@ export default function App() {
                                 </span>
 
                                 <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPreloadedStudySource({
+                                        kind: 'doc',
+                                        docId: doc.id,
+                                        key: Date.now(),
+                                      });
+                                      setActiveView('study');
+                                    }}
+                                    title="Open in Study with AI"
+                                    className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/60 transition-colors cursor-pointer"
+                                    aria-label={`Study ${doc.title} with AI`}
+                                  >
+                                    <GraduationCap className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1806,9 +1724,26 @@ export default function App() {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setPreloadedStudySource({
+                                  kind: 'doc',
+                                  docId: doc.id,
+                                  key: Date.now(),
+                                });
+                                setActiveView('study');
+                              }}
+                              title="Open in Study with AI"
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            >
+                              <GraduationCap className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                              <span className="hidden sm:inline">Study</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setSharingDoc(doc);
                               }}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                             >
                               <Share2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
                               <span className="hidden sm:inline">Share</span>
@@ -1844,6 +1779,7 @@ export default function App() {
                     </div>
                   )}
                 </section>
+                )}
               </div>
             )}
 
@@ -1864,7 +1800,7 @@ export default function App() {
                     const newDoc: ScanDocument = {
                       id: `doc-${Date.now()}`,
                       title,
-                      category: 'Contracts',
+                      category: 'PDFs',
                       createdAt: Date.now(),
                       updatedAt: Date.now(),
                       pages,
@@ -2171,8 +2107,8 @@ export default function App() {
             >
               <option value="">Move to...</option>
               <option value="Notes">Notes</option>
-              <option value="Receipts">Receipts</option>
-              <option value="Contracts">Contracts</option>
+              <option value="Assignments">Assignments</option>
+              <option value="PDFs">PDFs</option>
               <option value="ID Cards">ID Cards</option>
             </select>
 
@@ -2368,14 +2304,14 @@ export default function App() {
             setAppendTargetDocId(null);
             setCameraModalMode(mode);
           }}
-          onOpenPdfTool={(tool) => {
-            setPdfToolTarget(tool);
-            setEditingDocId(null);
-            setActiveView('tools');
-          }}
+          onOpenPdfTool={openPdfToolInScanDesk}
           onNavigateView={(view) => {
             setEditingDocId(null);
-            setActiveView(view);
+            if (view === 'tools') {
+              openPdfToolInScanDesk(pdfToolTarget);
+            } else {
+              setActiveView(view);
+            }
           }}
           onOpenDocument={(docId) => {
             setActiveView('documents');
@@ -2402,7 +2338,7 @@ export default function App() {
               const newDoc: ScanDocument = {
                 id: `doc-${Date.now()}`,
                 title: title.replace(/\.pdf$/i, ''),
-                category: 'Contracts',
+                category: 'PDFs',
                 createdAt: Date.now(),
                 updatedAt: Date.now(),
                 pages: builtPages,
@@ -2412,10 +2348,8 @@ export default function App() {
               setEditingDocId(newDoc.id);
             }}
             onRoutePdfToTool={(tool, fileInfo) => {
-              setPdfToolTarget(tool);
               setPreloadedPdfForTools({ ...fileInfo, key: Date.now() });
-              setEditingDocId(null);
-              setActiveView('tools');
+              openPdfToolInScanDesk(tool);
             }}
             onRouteImagesToScanner={(files) => {
               const dt = new DataTransfer();

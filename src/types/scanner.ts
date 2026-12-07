@@ -6,7 +6,7 @@ export type ScanFilter =
   | 'grayscale'
   | 'deshadow';
 
-export type DocCategory = 'All' | 'Receipts' | 'ID Cards' | 'Contracts' | 'Notes';
+export type DocCategory = 'All' | 'Notes' | 'Assignments' | 'PDFs' | 'ID Cards';
 
 export type AppLanguage = 'en' | 'bn';
 
@@ -167,6 +167,45 @@ export interface WrittenExamResult {
   letterGrade: string;
   overallVerdict: string;
   grades: WrittenQuestionGrade[];
+  gradedAt: number;
+}
+
+export type VivaRoundType = 'theory' | 'lab_practical' | 'rapid_fire';
+
+export interface StudyVivaQuestion {
+  id: string;
+  question: string;
+  marks: number;
+  difficulty: 'easy' | 'medium' | 'hard';
+  topic: string;
+  vivaType: VivaRoundType;
+  keyPointsToMention: string[];
+  idealVivaAnswer: string;
+  followUpTrap: string;
+  hint?: string;
+}
+
+export interface VivaQuestionGrade {
+  questionId: string;
+  marksAwarded: number;
+  maxMarks: number;
+  verdict: 'Distinction' | 'Confident' | 'Partial' | 'Weak';
+  clarityScore: number;
+  depthScore: number;
+  whatWorked: string[];
+  missingPoints: string[];
+  examinerFeedback: string;
+  idealVivaAnswer: string;
+  nextCounterQuestion: string;
+}
+
+export interface VivaExamResult {
+  totalAwarded: number;
+  totalMax: number;
+  percentage: number;
+  letterGrade: string;
+  overallBoardRemark: string;
+  grades: VivaQuestionGrade[];
   gradedAt: number;
 }
 

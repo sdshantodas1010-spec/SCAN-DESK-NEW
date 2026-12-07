@@ -2,7 +2,11 @@ import {
   StudyExamProfile,
   StudyMcqQuestion,
   StudyPack,
+  StudyVivaQuestion,
   StudyWrittenQuestion,
+  VivaExamResult,
+  VivaQuestionGrade,
+  VivaRoundType,
   WrittenExamResult,
   WrittenQuestionGrade,
 } from '../types/scanner';
@@ -562,6 +566,216 @@ export function gradeWrittenExamOffline(
     percentage,
     letterGrade,
     overallVerdict: `Evaluated ${grades.length} written answer(s) using Offline Rubric Grading: ${totalAwarded}/${totalMax} (${percentage}%).`,
+    grades,
+    gradedAt: Date.now(),
+  };
+}
+
+export function buildLocalVivaQuestions(
+  title: string,
+  rawText: string,
+  count = 5,
+  difficulty: 'mixed' | 'easy' | 'medium' | 'hard' = 'medium',
+  vivaType: VivaRoundType = 'theory'
+): { title: string; totalMarks: number; questions: StudyVivaQuestion[] } {
+  const safeCount = Math.max(2, Math.min(10, count));
+  const sentences = splitMeaningfulSentences(rawText);
+  const pairs = extractKeyPairs(sentences);
+  const questions: StudyVivaQuestion[] = [];
+
+  pairs.forEach((p, idx) => {
+    if (questions.length >= safeCount) return;
+    const diff: 'easy' | 'medium' | 'hard' =
+      difficulty === 'mixed'
+        ? idx % 3 === 0
+          ? 'easy'
+          : idx % 3 === 1
+          ? 'medium'
+          : 'hard'
+        : difficulty;
+    const prompt =
+      vivaType === 'lab_practical'
+        ? `In your practical work on ${title}, how would you apply or demonstrate "${p.term}", and what breaks if it is misused?`
+        : vivaType === 'rapid_fire'
+        ? `Quickly in 2 sentences: what is "${p.term}" and why does it matter in ${title}?`
+        : diff === 'hard'
+        ? `Board question: Explain "${p.term}" in ${title}, and defend when it holds versus what edge-case misconception students often make.`
+        : `Tell the Viva Board: what do you understand by "${p.term}" in ${title}?`;
+
+    const keywords = p.definition
+      .split(/[,;.]+/)
+      .map((k) => cleanLine(k))
+      .filter((k) => k.length >= 5)
+      .slice(0, 4);
+
+    questions.push({
+      id: `local-vq-${Date.now()}-${idx}`,
+      question: prompt,
+      marks: vivaType === 'rapid_fire' ? 2 : 4,
+      difficulty: diff,
+      topic: p.term,
+      vivaType,
+      keyPointsToMention:
+        keywords.length > 0 ? keywords : [p.term, p.definition.slice(0, 70)],
+      idealVivaAnswer: `${p.term} refers to ${p.definition}. Practically, ${p.sourceSentence}`,
+      followUpTrap: `What happens in the opposite condition or if an edge case violates "${p.term}"?`,
+      hint: `Give a crisp 1-sentence definition of "${p.term}" first, then state one concrete example.`,
+    });
+  });
+
+  if (questions.length === 0) {
+    const prompts = [
+      `Give a 2-sentence overview of "${title}" — what problem does it solve?`,
+      `Explain the most important core mechanism or rule in "${title}" and why it works.`,
+      `Give one real coursework or lab example applying "${title}".`,
+      `What is a common mistake or edge case students make in "${title}" during exams?`,
+      `Compare two key concepts or methods inside "${title}".`,
+    ];
+    for (let i = 0; i < Math.min(safeCount, prompts.length); i++) {
+      const diff: 'easy' | 'medium' | 'hard' =
+        difficulty === 'mixed'
+          ? i === 0
+            ? 'easy'
+            : i < 3
+            ? 'medium'
+            : 'hard'
+          : difficulty;
+      questions.push({
+        id: `local-vq-gen-${Date.now()}-${i}`,
+        question: prompts[i],
+        marks: vivaType === 'rapid_fire' ? 2 : 4,
+        difficulty: diff,
+        topic: title,
+        vivaType,
+        keyPointsToMention: ['Clear definition', 'Why/How reasoning', 'Concrete example'],
+        idealVivaAnswer: `In ${title}, start directly with the core concept, explain the underlying reason concisely, and finish with a specific example.`,
+        followUpTrap: 'Can you prove or trace that with a concrete input or case?',
+        hint: 'Answer in 3 crisp beats: Definition -> Reason -> Example.',
+      });
+    }
+  }
+
+  const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
+  return { title, totalMarks, questions };
+}
+
+export function gradeVivaOffline(
+  questions: StudyVivaQuestion[],
+  answers: Record<string, string>
+): VivaExamResult {
+  const stopWords = new Set([
+    'about', 'above', 'after', 'which', 'their', 'there', 'these', 'those',
+    'where', 'being', 'between', 'under', 'using', 'based', 'within', 'from',
+    'with', 'that', 'this', 'have', 'into', 'they', 'when', 'what', 'also',
+  ]);
+
+  const extractTokens = (text: string): string[] =>
+    Array.from(
+      new Set(
+        text
+          .toLowerCase()
+          .split(/[^a-z0-9\u0980-\u09FF]+/)
+          .filter((w) => w.length >= 4 && !stopWords.has(w))
+      )
+    );
+
+  const grades: VivaQuestionGrade[] = questions.map((q) => {
+    const ans = (answers[q.id] || '').trim();
+    if (!ans) {
+      return {
+        questionId: q.id,
+        marksAwarded: 0,
+        maxMarks: q.marks,
+        verdict: 'Weak',
+        clarityScore: 1,
+        depthScore: 1,
+        whatWorked: [],
+        missingPoints: ['No oral/typed viva response was provided.'],
+        examinerFeedback: 'Skipped during the Viva Board round (0 marks).',
+        idealVivaAnswer: q.idealVivaAnswer,
+        nextCounterQuestion: q.followUpTrap,
+      };
+    }
+
+    const expected = extractTokens(
+      `${q.idealVivaAnswer} ${q.keyPointsToMention.join(' ')}`
+    );
+    const given = new Set(extractTokens(ans));
+    const matched = expected.filter((t) => given.has(t));
+    const coverage =
+      expected.length > 0 ? matched.length / Math.min(expected.length, 8) : 0.65;
+    const words = ans.split(/\s+/).length;
+    const ratio = Math.min(1, coverage * 0.8 + (words >= 18 ? 0.22 : words >= 8 ? 0.12 : 0));
+    const marksAwarded = Math.max(
+      0.5,
+      Math.min(q.marks, Math.round(q.marks * ratio * 2) / 2)
+    );
+    const pct = marksAwarded / q.marks;
+    const verdict: VivaQuestionGrade['verdict'] =
+      pct >= 0.88 ? 'Distinction' : pct >= 0.68 ? 'Confident' : pct >= 0.38 ? 'Partial' : 'Weak';
+
+    const missing = q.keyPointsToMention.filter((pt) => {
+      const toks = extractTokens(pt);
+      return toks.length > 0 && toks.every((t) => !given.has(t));
+    });
+
+    return {
+      questionId: q.id,
+      marksAwarded,
+      maxMarks: q.marks,
+      verdict,
+      clarityScore: Math.max(3, Math.min(10, Math.round(pct * 9 + 1))),
+      depthScore: Math.max(2, Math.min(10, Math.round(pct * 8 + 1))),
+      whatWorked:
+        matched.length > 0
+          ? [`Mentioned key terms: ${matched.slice(0, 4).join(', ')}`]
+          : ['Directly attempted the board question.'],
+      missingPoints:
+        missing.length > 0
+          ? [`Board expected you to mention: ${missing.slice(0, 2).join('; ')}`]
+          : pct < 1
+          ? ['Add a crisp 1-line example to defend your answer with full confidence.']
+          : [],
+      examinerFeedback:
+        pct >= 0.82
+          ? 'Confident viva defense covering the core principle cleanly.'
+          : 'Partial credit: right direction, but sharpen the exact technical reasoning.',
+      idealVivaAnswer: q.idealVivaAnswer,
+      nextCounterQuestion: q.followUpTrap,
+    };
+  });
+
+  const totalAwarded =
+    Math.round(grades.reduce((s, g) => s + g.marksAwarded, 0) * 2) / 2;
+  const totalMax = grades.reduce((s, g) => s + g.maxMarks, 0);
+  const percentage = totalMax > 0 ? Math.round((totalAwarded / totalMax) * 100) : 0;
+  const letterGrade =
+    percentage >= 80
+      ? 'A+'
+      : percentage >= 75
+      ? 'A'
+      : percentage >= 70
+      ? 'A-'
+      : percentage >= 65
+      ? 'B+'
+      : percentage >= 60
+      ? 'B'
+      : percentage >= 55
+      ? 'B-'
+      : percentage >= 50
+      ? 'C+'
+      : percentage >= 45
+      ? 'C'
+      : percentage >= 40
+      ? 'D'
+      : 'F';
+
+  return {
+    totalAwarded,
+    totalMax,
+    percentage,
+    letterGrade,
+    overallBoardRemark: `Viva Board evaluation complete: ${totalAwarded}/${totalMax} (${percentage}%). Focus on direct definitions followed by why/how reasoning.`,
     grades,
     gradedAt: Date.now(),
   };

@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function isValidCategory(cat) {
-      return cat in ['Receipts', 'ID Cards', 'Contracts', 'Notes'];
+      return cat in ['Notes', 'Assignments', 'PDFs', 'ID Cards', 'Receipts', 'Contracts'];
     }
 
     function isParentDocOwner(docId) {

@@ -14,7 +14,6 @@ import {
   Edit3,
   Eye,
   EyeOff,
-  FilePlus2,
   FileText,
   Flag,
   Flame,
@@ -25,6 +24,7 @@ import {
   ListChecks,
   Loader2,
   MessageSquare,
+  Mic,
   PenTool,
   Plus,
   Quote,
@@ -55,6 +55,11 @@ import {
   StudyQuestionStyle,
   TutorMessage,
 } from '../types/scanner';
+import {
+  FIRST_YEAR_SECOND_SEM_COURSES,
+  type CourseTopic,
+  type SemesterCourse,
+} from '../data/semesterCourses';
 import { ApiRequestError, postApiJson } from '../utils/apiClient';
 import {
   buildLocalStudyPack,
@@ -445,28 +450,58 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const generationRunRef = useRef<number>(0);
 
+  const defaultCourse = FIRST_YEAR_SECOND_SEM_COURSES[0];
+  const defaultTopic = defaultCourse?.topics[0];
+
+  const [sourcePickerTab, setSourcePickerTab] = useState<'semester' | 'vault' | 'upload'>(
+    preloadedSource ? (preloadedSource.kind === 'doc' ? 'vault' : 'upload') : 'semester'
+  );
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(defaultCourse?.id || 'cse-1201');
+  const [selectedTopicId, setSelectedTopicId] = useState<string>(defaultTopic?.id || 'cse1201-classes');
+  const [showTopicContentPreview, setShowTopicContentPreview] = useState<boolean>(true);
+  const [customCoursePrompt, setCustomCoursePrompt] = useState<string>('');
+
   const [selectedDocId, setSelectedDocId] = useState<string | null>(
-    documents[0]?.id || null
+    preloadedSource?.kind === 'doc' ? preloadedSource.docId : null
   );
-  const [sourceTitle, setSourceTitle] = useState<string>(
-    documents[0]?.title || 'Study Material'
-  );
-  const [sourceKindLabel, setSourceKindLabel] = useState<string>(
-    documents[0] ? `${documents[0].pages.length} scanned page(s)` : 'No file selected'
-  );
-  const [sourceText, setSourceText] = useState<string>(() =>
-    documents[0]
-      ? documents[0].pages
-          .map((p) => p.ocrText || '')
-          .filter(Boolean)
-          .join('\n\n')
-      : ''
-  );
-  const [sourceThumbs, setSourceThumbs] = useState<string[]>(() =>
-    documents[0]
-      ? documents[0].pages.slice(0, 5).map((p) => p.processedUrl)
-      : []
-  );
+  const [sourceTitle, setSourceTitle] = useState<string>(() => {
+    if (preloadedSource?.kind === 'doc') {
+      return documents.find((d) => d.id === preloadedSource.docId)?.title || 'Study Material';
+    }
+    if (defaultCourse && defaultTopic) {
+      return `${defaultCourse.code}: ${defaultTopic.title}`;
+    }
+    return documents[0]?.title || 'Study Material';
+  });
+  const [sourceKindLabel, setSourceKindLabel] = useState<string>(() => {
+    if (preloadedSource?.kind === 'doc') {
+      const m = documents.find((d) => d.id === preloadedSource.docId);
+      return m ? `${m.pages.length} scanned page(s)` : 'Vault Doc';
+    }
+    if (defaultCourse && defaultTopic) {
+      return `1st Year 2nd Semester · ${defaultCourse.code}`;
+    }
+    return documents[0] ? `${documents[0].pages.length} scanned page(s)` : 'Ready';
+  });
+  const [sourceText, setSourceText] = useState<string>(() => {
+    if (preloadedSource?.kind === 'doc') {
+      const m = documents.find((d) => d.id === preloadedSource.docId);
+      if (m) {
+        return m.pages.map((p) => p.ocrText || '').filter(Boolean).join('\n\n');
+      }
+    }
+    if (defaultTopic) return defaultTopic.content;
+    return documents[0]
+      ? documents[0].pages.map((p) => p.ocrText || '').filter(Boolean).join('\n\n')
+      : '';
+  });
+  const [sourceThumbs, setSourceThumbs] = useState<string[]>(() => {
+    if (preloadedSource?.kind === 'doc') {
+      const m = documents.find((d) => d.id === preloadedSource.docId);
+      return m ? m.pages.slice(0, 5).map((p) => p.processedUrl) : [];
+    }
+    return [];
+  });
   const [showTextEditor, setShowTextEditor] = useState(false);
 
   // Generation controls
@@ -494,13 +529,18 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
 
   // Study Pack & Navigation
   const [studyPack, setStudyPack] = useState<StudyPack | null>(
-    documents[0]?.studyPack || null
+    preloadedSource?.kind === 'doc'
+      ? documents.find((d) => d.id === preloadedSource.docId)?.studyPack || null
+      : null
   );
   const [viewedDifficulty, setViewedDifficulty] = useState<StudyDifficulty>(
-    documents[0]?.studyPack?.activeDifficulty || 'easy'
+    preloadedSource?.kind === 'doc'
+      ? documents.find((d) => d.id === preloadedSource.docId)?.studyPack?.activeDifficulty || 'easy'
+      : 'easy'
   );
   const [activeTab, setActiveTab] = useState<StudyTab>('overview');
   const [showStandaloneExamHall, setShowStandaloneExamHall] = useState(false);
+  const [examHallInitialMode, setExamHallInitialMode] = useState<'mcq' | 'written' | 'viva'>('mcq');
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
   const [savedToVaultToast, setSavedToVaultToast] = useState(false);
   const [missedAddedToast, setMissedAddedToast] = useState<string | null>(null);
@@ -794,11 +834,95 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
     );
   };
 
+  const activeSemesterCourse: SemesterCourse = useMemo(
+    () =>
+      FIRST_YEAR_SECOND_SEM_COURSES.find((c) => c.id === selectedCourseId) ||
+      FIRST_YEAR_SECOND_SEM_COURSES[0],
+    [selectedCourseId]
+  );
+
+  const activeSemesterTopic: CourseTopic | null = useMemo(
+    () =>
+      activeSemesterCourse.topics.find((t) => t.id === selectedTopicId) || null,
+    [activeSemesterCourse, selectedTopicId]
+  );
+
+  const selectSemesterCourseAndTopic = (
+    course: SemesterCourse,
+    topic: CourseTopic | 'ALL'
+  ) => {
+    stopSpeech();
+    generationRunRef.current += 1;
+    setGenerating(false);
+    setBatchProgress(null);
+    setSelectedCourseId(course.id);
+    setSelectedDocId(null);
+    setSourceThumbs([]);
+    setErrorMsg(null);
+    setLocalFallbackNotice(null);
+    resetAllQuizProgress();
+    setStudyPack(null);
+
+    if (topic === 'ALL') {
+      setSelectedTopicId('ALL');
+      setSourceTitle(`${course.code}: ${course.title} (Complete Course)`);
+      setSourceKindLabel(`1st Year 2nd Semester · All ${course.topics.length} Topics`);
+      setSourceText(course.topics.map((t) => t.content).join('\n\n---\n\n'));
+    } else {
+      setSelectedTopicId(topic.id);
+      setSourceTitle(`${course.code}: ${topic.title}`);
+      setSourceKindLabel(`1st Year 2nd Semester · ${course.code}`);
+      setSourceText(topic.content);
+    }
+  };
+
+  const applyCustomQuickTopic = (rawTitle: string) => {
+    const clean = rawTitle.trim();
+    if (!clean) return;
+    stopSpeech();
+    generationRunRef.current += 1;
+    setGenerating(false);
+    setBatchProgress(null);
+    setSelectedDocId(null);
+    setSelectedTopicId('CUSTOM');
+    setSourceThumbs([]);
+    setSourceTitle(clean);
+    setSourceKindLabel('Custom University Topic');
+    setSourceText(
+      `Course / Topic: ${clean}\nGenerate comprehensive 1st Year 2nd Semester university-level study notes, conceptual breakdowns, MCQ questions, written exam questions, and viva defense questions on "${clean}".`
+    );
+    setStudyPack(null);
+    setErrorMsg(null);
+  };
+
+  const handleJumpToExamMode = (mode: 'mcq' | 'written' | 'viva') => {
+    setExamHallInitialMode(mode);
+    if (studyPack) {
+      setActiveTab('exam');
+    } else {
+      setShowStandaloneExamHall(true);
+    }
+  };
+
+  const handleSelectTopicFromExamHall = (
+    courseTitle: string,
+    topicTitle: string,
+    content: string
+  ) => {
+    setSelectedDocId(null);
+    setSourceThumbs([]);
+    setSourceTitle(`${courseTitle} — ${topicTitle}`);
+    setSourceKindLabel('1st Year 2nd Semester Topic');
+    setSourceText(content);
+    setStudyPack(null);
+  };
+
   const selectDocumentSource = (doc: ScanDocument) => {
     stopSpeech();
     generationRunRef.current += 1;
     setGenerating(false);
     setBatchProgress(null);
+    setSourcePickerTab('vault');
     setSelectedDocId(doc.id);
     setSourceTitle(doc.title);
     setSourceKindLabel(
@@ -919,11 +1043,14 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
   useEffect(() => {
     if (!preloadedSource) return;
     if (preloadedSource.kind === 'doc') {
+      setSourcePickerTab('vault');
       const match = documents.find((d) => d.id === preloadedSource.docId);
       if (match) selectDocumentSource(match);
     } else if (preloadedSource.kind === 'pdfBytes') {
+      setSourcePickerTab('upload');
       void loadPdfBytesSource(preloadedSource.name, preloadedSource.bytes);
     } else if (preloadedSource.kind === 'images') {
+      setSourcePickerTab('upload');
       void loadImageFilesSource(preloadedSource.files, preloadedSource.name);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2281,101 +2408,359 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-12 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="max-w-3xl">
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
-            <GraduationCap className="w-6 h-6 text-teal-600 dark:text-teal-400 shrink-0" />
-            <span>Study with AI — University Notes, AI Mentor &amp; Exam Suite</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-            University-grade lecture notes, 3 separate difficulty question banks (Fundamental, Intermediate, Hard), a professor-style AI Mentor, and a full Exam Hall with timed MCQs &amp; AI-graded written papers.
-          </p>
+      {/* Clean Student Study with AI Hero */}
+      <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] items-stretch">
+        <div className="p-5 sm:p-7 flex flex-col justify-between gap-4">
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+              Study with AI · 1st Year 2nd Semester &amp; Personal Notes
+            </div>
+            <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 dark:text-white tracking-tight leading-tight flex items-start gap-2.5">
+              <GraduationCap className="w-7 h-7 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+              <span>Easy Study Studio — Course Notes, MCQ, Written &amp; Viva</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+              Step 1: Pick a 1st Year 2nd Semester course topic (or upload your own PDF/Notes). Step 2: Generate study notes &amp; MCQ, or jump straight into Written Exam (লিখিত) and Viva Board (মৌখিক) with instant AI grading.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-stone-200/80 dark:border-slate-800/80 text-xs">
+            <div className="p-2.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800">
+              <div className="font-bold text-slate-900 dark:text-white">1. Pick Topic</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">1-2 Courses or PDF</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800">
+              <div className="font-bold text-slate-900 dark:text-white">2. Practice</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Notes, MCQ &amp; Mentor</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800">
+              <div className="font-bold text-slate-900 dark:text-white">3. Exam &amp; Viva</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">AI Khata &amp; Viva Grade</div>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowTextEditor((v) => !v)}
-            className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-              showTextEditor
-                ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
-                : 'border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#111622] text-slate-700 dark:text-slate-200 hover:border-teal-500'
-            }`}
-          >
-            <Edit3 className="w-4 h-4" />
-            <span>{showTextEditor ? 'Hide Text Input' : 'Paste / Edit Notes'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Upload PDF or Photos</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/pdf,image/*"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              void handleIncomingFiles(e.target.files);
-              e.target.value = '';
-            }}
+        <div className="relative min-h-[190px] lg:min-h-full bg-slate-900 overflow-hidden border-t lg:border-t-0 lg:border-l border-stone-200 dark:border-slate-800">
+          <img
+            src="/src/assets/images/study_ai_academy_1796666831233.jpg"
+            alt="University study desk with structured notes, textbook diagrams, and tablet"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
           />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-5">
+            <div className="text-[11px] font-medium text-teal-300">
+              Active Study Topic
+            </div>
+            <div className="text-sm font-bold text-white truncate mt-0.5">
+              {sourceTitle}
+            </div>
+            <div className="text-[11px] text-slate-200 mt-1 tabular-nums">
+              {sourceKindLabel} · {totalUniqueMcqCount} Saved MCQs
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Library Quick Picker */}
-      {documents.length > 0 && (
-        <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
-          {documents.map((doc) => {
-            const active = selectedDocId === doc.id;
-            const thumb = doc.pages[0]?.processedUrl;
-            const docSetCount = doc.studyPack
-              ? Object.values(getNormalizedDifficultySets(doc.studyPack)).reduce(
-                  (acc, list) => acc + (list?.length || 0),
-                  0
-                )
-              : 0;
-            return (
-              <button
-                key={doc.id}
-                type="button"
-                onClick={() => selectDocumentSource(doc)}
-                className={`shrink-0 flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'border-teal-600 dark:border-teal-500 bg-teal-50/70 dark:bg-teal-950/40'
-                    : 'border-stone-200 dark:border-slate-800 bg-[#faf9f5] dark:bg-[#111622] hover:border-teal-500'
-                }`}
-              >
-                {thumb && (
-                  <img
-                    src={thumb}
-                    alt={doc.title}
-                    referrerPolicy="no-referrer"
-                    className="w-8 h-10 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                  />
-                )}
-                <div className="max-w-[180px]">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                    {doc.title}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                    {doc.pages.length}p ·{' '}
-                    {doc.studyPack ? `${docSetCount} MCQs Ready` : doc.category}
-                  </div>
+      {/* STEP 1: CLEAN 3-TAB SOURCE PICKER (1st Year 2nd Sem Courses · My Vault Docs · Upload/Paste) */}
+      <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+              Step 1 · Choose Study Material
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Pick a 1st Year 2nd Semester syllabus topic, select a saved ScanDesk note, or upload your own PDF/photo.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-200/70 dark:bg-[#111827] border border-stone-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setSourcePickerTab('semester')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                sourcePickerTab === 'semester'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              1st Year 2nd Sem Courses
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourcePickerTab('vault')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                sourcePickerTab === 'vault'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              My Vault Docs ({documents.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourcePickerTab('upload')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                sourcePickerTab === 'upload'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Upload / Custom Topic
+            </button>
+          </div>
+        </div>
+
+        {/* TAB A: 1ST YEAR 2ND SEMESTER COURSES & TOPICS */}
+        {sourcePickerTab === 'semester' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {FIRST_YEAR_SECOND_SEM_COURSES.map((course) => {
+                const isSelected = activeSemesterCourse.id === course.id && !selectedDocId;
+                return (
+                  <button
+                    key={course.id}
+                    type="button"
+                    onClick={() => selectSemesterCourseAndTopic(course, course.topics[0])}
+                    className={`p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
+                      isSelected
+                        ? 'border-teal-600 bg-white dark:bg-[#111827] ring-1 ring-teal-500/30'
+                        : 'border-stone-200 dark:border-slate-800 bg-white/70 dark:bg-[#111622] hover:border-teal-500/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono font-bold text-teal-700 dark:text-teal-400">
+                        {course.code}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {course.topics.length} Topics
+                      </span>
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5 line-clamp-1">
+                      {course.title}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1">
+                      {course.summary}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Topics for Selected Course */}
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {activeSemesterCourse.code} · Select a Topic or Whole Course:
                 </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                <button
+                  type="button"
+                  onClick={() => setShowTopicContentPreview((v) => !v)}
+                  className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {showTopicContentPreview ? 'Hide Topic Notes Preview' : 'Read Topic Notes Preview'}
+                </button>
+              </div>
 
-      {/* Source & Generator Control Workbench */}
+              <div className="flex flex-wrap gap-2">
+                {activeSemesterCourse.topics.map((topic) => {
+                  const active = selectedTopicId === topic.id && !selectedDocId;
+                  return (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => selectSemesterCourseAndTopic(activeSemesterCourse, topic)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors text-left ${
+                        active
+                          ? 'border-teal-600 bg-teal-600 text-white'
+                          : 'border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#0f1520] text-slate-800 dark:text-slate-200 hover:border-teal-500'
+                      }`}
+                    >
+                      {topic.title}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => selectSemesterCourseAndTopic(activeSemesterCourse, 'ALL')}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                    selectedTopicId === 'ALL' && !selectedDocId
+                      ? 'border-teal-600 bg-teal-600 text-white'
+                      : 'border-dashed border-teal-500/60 bg-teal-50/40 dark:bg-teal-950/20 text-teal-800 dark:text-teal-300 hover:border-teal-600'
+                  }`}
+                >
+                  Full Course (All Topics)
+                </button>
+              </div>
+
+              {/* Clean Preview of Topic Key Points & Content */}
+              {showTopicContentPreview && activeSemesterTopic && selectedTopicId !== 'ALL' && (
+                <div className="p-3.5 rounded-xl bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200/80 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      {activeSemesterTopic.title}
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeSemesterTopic.shortDesc}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {activeSemesterTopic.keyPoints.map((kp, i) => (
+                      <div
+                        key={i}
+                        className="text-xs text-slate-700 dark:text-slate-300 flex items-start gap-1.5"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                        <span>{kp}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <details className="text-xs text-slate-600 dark:text-slate-400">
+                    <summary className="cursor-pointer font-semibold text-teal-700 dark:text-teal-400 hover:underline">
+                      View Full Topic Study Content ({activeSemesterTopic.content.split(/\s+/).length} words)
+                    </summary>
+                    <pre className="mt-2 p-3 rounded-lg bg-white dark:bg-[#111622] border border-stone-200 dark:border-slate-800 whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+                      {activeSemesterTopic.content}
+                    </pre>
+                  </details>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB B: MY SCANDESK VAULT DOCS */}
+        {sourcePickerTab === 'vault' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {documents.length === 0 ? (
+              <div className="col-span-full p-5 rounded-xl border border-dashed border-stone-300 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                No documents in your ScanDesk Vault yet. Scan a notebook or upload a PDF in the Upload tab!
+              </div>
+            ) : (
+              documents.map((doc) => {
+                const active = selectedDocId === doc.id;
+                const thumb = doc.pages[0]?.processedUrl;
+                const docSetCount = doc.studyPack
+                  ? Object.values(getNormalizedDifficultySets(doc.studyPack)).reduce(
+                      (acc, list) => acc + (list?.length || 0),
+                      0
+                    )
+                  : 0;
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => selectDocumentSource(doc)}
+                    className={`flex items-center gap-3 p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'border-teal-600 dark:border-teal-500 bg-teal-50/70 dark:bg-teal-950/40'
+                        : 'border-stone-200 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-teal-500'
+                    }`}
+                  >
+                    {thumb && (
+                      <img
+                        src={thumb}
+                        alt={doc.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-12 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {doc.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                        {doc.pages.length} page(s) · {doc.category}
+                        {doc.studyPack ? ` · ${docSetCount} MCQs Ready` : ''}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* TAB C: UPLOAD PDF/PHOTOS OR ENTER ANY CUSTOM TOPIC */}
+        {sourcePickerTab === 'upload' && (
+          <div className="p-4 rounded-xl bg-white dark:bg-[#111622] border border-stone-200 dark:border-slate-800 space-y-3.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload Lecture PDF or Note Photos</span>
+              </button>
+
+              <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+                <input
+                  type="text"
+                  value={customCoursePrompt}
+                  onChange={(e) => setCustomCoursePrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyCustomQuickTopic(customCoursePrompt);
+                    }
+                  }}
+                  placeholder="Or type any topic name (e.g. Recursion, Kirchhoff Laws)..."
+                  className="flex-1 px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#0f1520] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-teal-600"
+                />
+                <button
+                  type="button"
+                  disabled={!customCoursePrompt.trim()}
+                  onClick={() => applyCustomQuickTopic(customCoursePrompt)}
+                  className="px-3.5 py-2 rounded-xl border border-teal-600 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50 disabled:opacity-45 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Use Topic
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  Paste or Edit Study Text ({sourceTitle})
+                </span>
+                {sourceText.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSourceText('')}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    Clear Text
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={4}
+                value={sourceText}
+                onChange={(e) => {
+                  setSourceText(e.target.value);
+                  if (!selectedDocId) setSourceKindLabel('Custom Study Text');
+                }}
+                placeholder="Paste any lecture notes, textbook chapter, Bangla/English notes here..."
+                className="w-full p-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#0f1520] text-xs text-slate-800 dark:text-slate-200 leading-relaxed focus:outline-none focus:border-teal-600"
+              />
+            </div>
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            void handleIncomingFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </section>
+
+      {/* STEP 2: SETTINGS & 1-CLICK ACTION LAUNCHERS (NOTES · MCQ · WRITTEN · VIVA) */}
       <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -2384,18 +2769,21 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
                 src={sourceThumbs[0]}
                 alt={sourceTitle}
                 referrerPolicy="no-referrer"
-                className="w-12 h-14 rounded-lg object-cover border border-stone-200 dark:border-slate-700 shrink-0 bg-white"
+                className="w-11 h-12 rounded-lg object-cover border border-stone-200 dark:border-slate-700 shrink-0 bg-white"
               />
             ) : (
-              <div className="w-12 h-14 rounded-lg border border-dashed border-stone-300 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
-                <FilePlus2 className="w-5 h-5" />
+              <div className="w-11 h-12 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800 flex items-center justify-center text-teal-600 dark:text-teal-400 shrink-0">
+                <BookOpen className="w-5 h-5" />
               </div>
             )}
             <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                Step 2 · Ready to Generate or Test
+              </div>
               <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
                 {sourceTitle}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {preparingSource ? 'Preparing pages...' : sourceKindLabel}
                 {sourceText.trim().length > 0
                   ? ` · ${sourceText.trim().split(/\s+/).length} words ready`
@@ -2415,22 +2803,10 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
               aria-label="Study pack language"
               className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-600"
             >
-              <option value="auto">Lang: Auto Match</option>
-              <option value="English">Lang: English</option>
-              <option value="Bengali">Lang: বাংলা (Bengali)</option>
-              <option value="Bilingual">Lang: EN + বাংলা</option>
-            </select>
-
-            <select
-              value={examProfile}
-              onChange={(e) => setExamProfile(e.target.value as StudyExamProfile)}
-              aria-label="University context"
-              className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-600"
-            >
-              <option value="lecture">Context: Course &amp; Lecture</option>
-              <option value="midterm">Context: Midterm / Quiz</option>
-              <option value="final">Context: Semester Final</option>
-              <option value="lab_viva">Context: Lab &amp; Viva</option>
+              <option value="auto">Lang: Auto</option>
+              <option value="English">English</option>
+              <option value="Bengali">বাংলা</option>
+              <option value="Bilingual">EN + বাংলা</option>
             </select>
 
             <select
@@ -2439,13 +2815,12 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
               aria-label="Question difficulty level"
               className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-600"
             >
-              <option value="easy">Level 1: Fundamental (Basic)</option>
-              <option value="medium">Level 2: Intermediate</option>
-              <option value="hard">Level 3: Hard (Honors)</option>
-              <option value="mixed">Balanced 3-Level Mix</option>
+              <option value="easy">Basic</option>
+              <option value="medium">Intermediate</option>
+              <option value="hard">Hard (Honors)</option>
+              <option value="mixed">Balanced Mix</option>
             </select>
 
-            {/* 5–100 MCQ Count Selector */}
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622]">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 MCQs
@@ -2465,34 +2840,72 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
                   }
                 }}
                 onBlur={() => updateQuestionCount(Number(countInputText) || questionCount)}
-                className="w-12 text-center text-xs font-bold text-slate-900 dark:text-white bg-transparent border-b border-stone-300 dark:border-slate-700 focus:border-teal-600 focus:outline-none tabular-nums"
+                className="w-10 text-center text-xs font-bold text-slate-900 dark:text-white bg-transparent border-b border-stone-300 dark:border-slate-700 focus:border-teal-600 focus:outline-none tabular-nums"
               />
-              <span className="text-[10px] text-slate-400 tabular-nums">(5–100)</span>
             </div>
 
-            {generating ? (
-              <button
-                type="button"
-                onClick={stopGeneration}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
-              >
-                <StopCircle className="w-4 h-4" />
-                <span>Stop Generating</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={preparingSource}
-                onClick={handleGenerateStudyPack}
-                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-55 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>
-                  {studyPack ? 'Regenerate Pack' : 'Generate Notes & MCQ Quiz'}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowTextEditor((v) => !v)}
+              className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>{showTextEditor ? 'Hide Text' : 'Edit Text'}</span>
+            </button>
           </div>
+        </div>
+
+        {/* 4 Clear 1-Click Action Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {generating ? (
+            <button
+              type="button"
+              onClick={stopGeneration}
+              className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
+            >
+              <StopCircle className="w-4 h-4" />
+              <span>Stop Generating</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={preparingSource}
+              onClick={handleGenerateStudyPack}
+              className="px-4 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-55 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>
+                {studyPack ? 'Regenerate Notes & MCQ' : 'Generate Notes & MCQ'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => handleJumpToExamMode('mcq')}
+            className="px-4 py-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <ListChecks className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            <span>Timed MCQ Exam</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleJumpToExamMode('written')}
+            className="px-4 py-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <PenTool className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span>Written Exam (লিখিত)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleJumpToExamMode('viva')}
+            className="px-4 py-3 rounded-xl border border-teal-600/40 bg-teal-50/70 dark:bg-teal-950/40 hover:border-teal-500 text-xs font-semibold text-teal-800 dark:text-teal-200 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <Mic className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            <span>Viva Board (মৌখিক)</span>
+          </button>
         </div>
 
         {/* Optional Paste/Edit Text Drawer */}
@@ -2542,7 +2955,7 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
           </div>
         )}
 
-        {/* Quick Preset Count Strip + Custom Focus Input + Blueprint Descriptor */}
+        {/* Quick Preset Count Strip + Custom Focus */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-stone-200/80 dark:border-slate-800/80">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
@@ -2569,22 +2982,26 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              value={examProfile}
+              onChange={(e) => setExamProfile(e.target.value as StudyExamProfile)}
+              aria-label="Exam context"
+              className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+            >
+              <option value="lecture">Style: Lecture Notes</option>
+              <option value="midterm">Style: Midterm Quiz</option>
+              <option value="final">Style: Semester Final</option>
+              <option value="lab_viva">Style: Lab &amp; Viva</option>
+            </select>
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622]">
               <Target className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
               <input
                 type="text"
                 value={focusInstructions}
                 onChange={(e) => setFocusInstructions(e.target.value)}
-                placeholder="Optional focus (e.g. dates, exceptions, numericals)..."
-                className="w-52 sm:w-64 bg-transparent text-[11px] text-slate-800 dark:text-slate-200 focus:outline-none"
+                placeholder="Optional subtopic focus..."
+                className="w-44 sm:w-52 bg-transparent text-[11px] text-slate-800 dark:text-slate-200 focus:outline-none"
               />
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="font-semibold text-slate-700 dark:text-slate-300">
-                {EXAM_PROFILE_META[examProfile].shortLabel}
-              </span>
-              {' · '}
-              <span>{DIFFICULTY_META[difficulty].shortLabel}</span>
             </div>
           </div>
         </div>
@@ -2664,8 +3081,8 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Scholar Studio Overview</span>
+              <Brain className="w-3.5 h-3.5" />
+              <span>AI Mentor &amp; Guide</span>
             </button>
             <button
               type="button"
@@ -2677,7 +3094,7 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
               }`}
             >
               <Award className="w-3.5 h-3.5" />
-              <span>Exam Hall (Timed MCQ &amp; Written)</span>
+              <span>Exam &amp; Viva Hall (MCQ · Written · Viva)</span>
             </button>
           </div>
 
@@ -2690,68 +3107,48 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
               outputLanguage={outputLanguage}
               examProfile={examProfile}
               difficultySets={{}}
+              initialMode={examHallInitialMode}
+              onSelectSemesterTopic={handleSelectTopicFromExamHall}
               onAskMentorQuestion={handleAskMentorFromExam}
             />
           ) : (
-            <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-8 sm:p-10 text-center space-y-5">
-              <div className="w-12 h-12 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center mx-auto">
-                <BookOpen className="w-6 h-6" />
-              </div>
-              <div className="max-w-xl mx-auto space-y-1.5">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                  Study with AI &amp; Autonomous University Exam Suite
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Select a lecture PDF, scanned notebook, or paste course text, pick a level (
-                  <strong>Fundamental, Intermediate, or Hard</strong>) and click{' '}
-                  <strong>Generate Notes &amp; MCQ Quiz</strong> — or jump straight into the{' '}
-                  <strong>Exam Hall</strong> for timed MCQ &amp; AI-graded Written Exams.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setShowStandaloneExamHall(true)}
-                  className="px-4 py-2 rounded-xl border border-teal-600/40 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-xs font-semibold text-teal-700 dark:text-teal-300 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <PenTool className="w-3.5 h-3.5" />
-                  <span>Take Timed MCQ / Written Exam Now</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-4xl mx-auto text-left pt-1">
+            <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   {
-                    title: 'Professor AI Mentor',
-                    desc: 'Multi-turn academic mentor with deep intuition, derivations & follow-up prompts',
-                    icon: Brain,
+                    title: '1-2 Semester Syllabus Ready',
+                    desc: 'Select any course & topic above to study key concepts or generate exams right away.',
+                    icon: BookOpen,
                   },
                   {
-                    title: '3-Tier Question Banks',
-                    desc: 'Distinct, non-overlapping MCQs for Fundamental, Intermediate & Hard (Honors)',
+                    title: 'MCQ + Study Notes',
+                    desc: 'Generate clean notes, flashcards & 3-level MCQs from any topic or uploaded PDF.',
                     icon: ListChecks,
                   },
                   {
-                    title: 'Timed MCQ Exam Arena',
-                    desc: 'Custom timer, negative marking, OMR sheet & random AI topic tests',
-                    icon: Clock,
+                    title: 'Written Exam & AI Khata',
+                    desc: 'Write answers or upload notebook photos — AI Professor marks every question.',
+                    icon: PenTool,
                   },
                   {
-                    title: 'Written Exam & AI Grading',
-                    desc: 'Type or upload handwritten khata photos for instant marks & professor feedback',
-                    icon: Award,
+                    title: 'Viva Board Simulator',
+                    desc: 'Practice oral viva with mic/text & receive AI Viva Khata grading + counter-questions.',
+                    icon: Mic,
                   },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
                     <div
                       key={item.title}
-                      className="p-3.5 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#111622] space-y-1"
+                      className="p-4 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#111622] space-y-2 studio-lift"
                     >
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                        <Icon className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                        <span>{item.title}</span>
+                      <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                        <Icon className="w-4 h-4" />
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        {item.title}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                         {item.desc}
                       </p>
                     </div>
@@ -2991,7 +3388,7 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
                 },
                 {
                   id: 'exam',
-                  label: 'Exam Hall (MCQ & Written)',
+                  label: 'Exam & Viva Hall (MCQ · Written · Viva)',
                   icon: Award,
                 },
               ] as const
@@ -4654,7 +5051,7 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: UNIVERSITY EXAM HALL (TIMED MCQ + WRITTEN EXAM & INSTANT AI KHATA GRADING) */}
+          {/* TAB 5: UNIVERSITY EXAM & VIVA HALL */}
           {activeTab === 'exam' && (
             <ScholarExamHall
               studyPack={studyPack}
@@ -4664,6 +5061,8 @@ export const StudyRevisionView: React.FC<StudyRevisionViewProps> = ({
               outputLanguage={outputLanguage}
               examProfile={examProfile}
               difficultySets={difficultySets}
+              initialMode={examHallInitialMode}
+              onSelectSemesterTopic={handleSelectTopicFromExamHall}
               onAskMentorQuestion={handleAskMentorFromExam}
             />
           )}

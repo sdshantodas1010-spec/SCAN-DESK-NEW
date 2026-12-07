@@ -13,11 +13,33 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreInstance(): Firestore {
+  try {
+    if (typeof window !== 'undefined') {
+      return initializeFirestore(
+        app,
+        { experimentalForceLongPolling: true },
+        firebaseConfig.firestoreDatabaseId
+      );
+    }
+  } catch {
+    // Fall back to getFirestore if already initialized during HMR
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db: Firestore = createFirestoreInstance();
 
 function createAuthInstance(): Auth {
   try {
@@ -92,19 +114,36 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
-  try {
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  const attemptProbe = async (): Promise<void> => {
     await getDocFromServer(doc(db, 'test', 'connection'));
+  };
+
+  try {
+    await attemptProbe();
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
-      console.error('Firestore offline: check Firebase configuration.');
+    const msg = error instanceof Error ? error.message : String(error || '');
+    if (msg.includes('the client is offline')) {
+      // Retry once after brief delay in case preview proxy/SW was warming up
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        await attemptProbe();
+      } catch (retryErr) {
+        const retryMsg =
+          retryErr instanceof Error ? retryErr.message : String(retryErr || '');
+        if (retryMsg.includes('the client is offline')) {
+          console.warn(
+            'Firestore backend unreachable from this network; continuing in local vault mode.'
+          );
+        }
+      }
     }
   }
 }
 
-testConnection();
+void testConnection();
 
 let originAuthStatus: 'unknown' | 'authorized' | 'unauthorized' = 'unknown';
 

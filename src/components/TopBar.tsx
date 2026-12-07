@@ -24,6 +24,7 @@ interface TopBarProps {
   trashCount: number;
   onSearchChange: (q: string) => void;
   onNavigate: (view: ActiveView) => void;
+  onOpenPdfSection?: () => void;
   onStartScan: () => void;
   onToggleLanguage: () => void;
   onToggleTheme: () => void;
@@ -38,6 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   trashCount,
   onSearchChange,
   onNavigate,
+  onOpenPdfSection,
   onStartScan,
   onToggleLanguage,
   onToggleTheme,
@@ -225,7 +227,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('tools')}
+          onClick={() => (onOpenPdfSection ? onOpenPdfSection() : onNavigate('documents'))}
           className={`flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
             activeView === 'tools'
               ? 'text-teal-700 dark:text-teal-400'

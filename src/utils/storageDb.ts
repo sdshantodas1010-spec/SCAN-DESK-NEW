@@ -208,12 +208,44 @@ export async function loadVaultDocuments(
       for (const a of assets) {
         assetMap.set(a.key, a.blob);
       }
-      const hydrated = stored.map((d) => hydrateDocumentWithBlobs(d, assetMap));
+      const LEGACY_CORPORATE_IDS = new Set([
+        'doc-sample-invoice',
+        'doc-sample-contract',
+        'doc-sample-id',
+      ]);
+      const normalizeCategory = (cat: string): ScanDocument['category'] => {
+        if (cat === 'Notes' || cat === 'Assignments' || cat === 'PDFs' || cat === 'ID Cards') {
+          return cat;
+        }
+        if (cat === 'Contracts') return 'PDFs';
+        return 'Notes';
+      };
+
+      const cleaned = stored
+        .filter((d) => !LEGACY_CORPORATE_IDS.has(d.id))
+        .map((d) => ({
+          ...hydrateDocumentWithBlobs(d, assetMap),
+          category: normalizeCategory(String(d.category)),
+        }));
+
+      if (cleaned.length === 0 && fallbackDocs.length > 0) {
+        const tx = db.transaction(STORE_DOCS, 'readwrite');
+        const docStore = tx.objectStore(STORE_DOCS);
+        for (const legacyId of LEGACY_CORPORATE_IDS) {
+          docStore.delete(legacyId);
+        }
+        for (const d of fallbackDocs) {
+          docStore.put(d);
+          persistedDocVersions.set(d.id, d.updatedAt);
+        }
+        return fallbackDocs;
+      }
+
       persistedDocVersions.clear();
-      for (const d of hydrated) {
+      for (const d of cleaned) {
         persistedDocVersions.set(d.id, d.updatedAt);
       }
-      return hydrated.sort((a, b) => b.updatedAt - a.updatedAt);
+      return cleaned.sort((a, b) => b.updatedAt - a.updatedAt);
     }
 
     // Migrate legacy localStorage data if present

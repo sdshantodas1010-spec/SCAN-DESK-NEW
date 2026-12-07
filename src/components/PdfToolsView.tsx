@@ -69,6 +69,8 @@ interface PdfToolsViewProps {
   savedSignatures?: SavedSignature[];
   onSaveSignature?: (sig: SavedSignature) => void;
   initialTool?: PdfToolTab;
+  embeddedInScanDesk?: boolean;
+  onToolChange?: (tool: PdfToolTab) => void;
   preloadedPdf?: {
     name: string;
     bytes: ArrayBuffer;
@@ -96,6 +98,8 @@ export const PdfToolsView: React.FC<PdfToolsViewProps> = ({
   savedSignatures = [],
   onSaveSignature,
   initialTool,
+  embeddedInScanDesk = false,
+  onToolChange,
   preloadedPdf,
   onImportPdfAsDocument,
 }) => {
@@ -732,15 +736,31 @@ export const PdfToolsView: React.FC<PdfToolsViewProps> = ({
   }, [preloadedPdf, initialTool]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 md:pb-12 space-y-6">
-      <div className="flex flex-col gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            All-in-One PDF &amp; Document Suite
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Merge, target-size compress, non-destructively fill &amp; sign vector PDFs, reorder pages, split, watermark, or extract text.
-          </p>
+    <div
+      className={
+        embeddedInScanDesk
+          ? 'bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5'
+          : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 md:pb-12 space-y-6'
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2
+              className={
+                embeddedInScanDesk
+                  ? 'text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight'
+                  : 'text-2xl font-bold text-slate-900 dark:text-white tracking-tight'
+              }
+            >
+              {embeddedInScanDesk
+                ? 'ScanDesk — All-in-One PDF & Document Tools'
+                : 'All-in-One PDF & Document Suite'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Merge, Image to PDF, PDF to Image, Protect, Compress, Split, Fill &amp; Sign, Organize, or extract Word/Text — all inside ScanDesk.
+            </p>
+          </div>
         </div>
 
         {/* Segmented Tool Switcher */}
@@ -765,7 +785,10 @@ export const PdfToolsView: React.FC<PdfToolsViewProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTool(tab.id)}
+                onClick={() => {
+                  setActiveTool(tab.id);
+                  onToolChange?.(tab.id);
+                }}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
                     ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'

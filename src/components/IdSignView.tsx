@@ -88,11 +88,9 @@ export const IdSignView: React.FC<IdSignViewProps> = ({
   const backInputRef = useRef<HTMLInputElement | null>(null);
 
   // ID Card Studio state
-  const [frontImg, setFrontImg] = useState<string | null>(
-    '/src/assets/images/sample_id_card_1796496396706.jpg'
-  );
+  const [frontImg, setFrontImg] = useState<string | null>(null);
   const [backImg, setBackImg] = useState<string | null>(null);
-  const [cardTitle, setCardTitle] = useState('ID Card Copy (A4)');
+  const [cardTitle, setCardTitle] = useState('Student ID / Admit Card (A4)');
   const [idLayout, setIdLayout] = useState<IdLayout>('a4-vertical');
   const [enhanceCards, setEnhanceCards] = useState(true);
   const [cardFilter, setCardFilter] = useState<ScanFilter>('clear');
@@ -120,7 +118,7 @@ export const IdSignView: React.FC<IdSignViewProps> = ({
   const [vcardPhone, setVcardPhone] = useState('+8801700000000');
   const [vcardOrg, setVcardOrg] = useState('Genesis22 AI Studio');
   const [vcardEmail, setVcardEmail] = useState('hello@genesis22.ai.studio');
-  const [payLabel, setPayLabel] = useState('ScanDesk Invoice #10452 — Paid');
+  const [payLabel, setPayLabel] = useState('Semester Registration Fee #2026');
   const [qrFgColor, setQrFgColor] = useState('#0f172a');
   const [qrBgColor, setQrBgColor] = useState('#ffffff');
   const [qrEcc, setQrEcc] = useState<'L' | 'M' | 'Q' | 'H'>('M');

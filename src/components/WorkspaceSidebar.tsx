@@ -13,11 +13,13 @@ import {
   GraduationCap,
   Languages,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   LogIn,
   LogOut,
   Moon,
+  PenTool,
   QrCode,
   RefreshCw,
   ScanText,
@@ -53,7 +55,7 @@ interface WorkspaceSidebarProps {
   onOpenCommandPalette?: () => void;
 }
 
-const FOLDERS: DocCategory[] = ['All', 'Receipts', 'Contracts', 'ID Cards', 'Notes'];
+const FOLDERS: DocCategory[] = ['All', 'Notes', 'Assignments', 'PDFs', 'ID Cards'];
 
 const DIRECT_PDF_TOOLS: Array<{
   id: PdfToolTab;
@@ -66,6 +68,9 @@ const DIRECT_PDF_TOOLS: Array<{
   { id: 'protect', label: 'Protect PDF', icon: Lock },
   { id: 'compress', label: 'Compress PDF', icon: Gauge },
   { id: 'split', label: 'Split PDF', icon: Scissors },
+  { id: 'fillsign', label: 'Fill & Sign', icon: PenTool },
+  { id: 'organize', label: 'Organize Pages', icon: LayoutGrid },
+  { id: 'pdf2text', label: 'PDF to Word/Text', icon: FileText },
 ];
 
 export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
@@ -97,7 +102,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     badge?: number;
   }> = [
     { id: 'documents', label: t(language, 'navDocuments'), icon: FileText },
-    { id: 'tools', label: t(language, 'navTools'), icon: Layers },
     { id: 'ocr', label: t(language, 'navOcr'), icon: ScanText },
     { id: 'id-sign', label: t(language, 'navIdSign'), icon: QrCode },
     {
@@ -187,7 +191,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             <div className="min-w-0 flex-1">
               <div className="text-xs font-bold truncate">{t(language, 'navStudy')}</div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                Notes · Mentor · MCQ · Exam
+                1-2 Courses · MCQ · Written · Viva
               </div>
             </div>
           </button>
@@ -232,16 +236,18 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           </nav>
         </div>
 
-        {/* Section 3: Direct PDF Shortcuts */}
+        {/* Section 3: ScanDesk PDF Tools */}
         {onOpenPdfTool && (
           <div>
             <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Direct PDF Tools
+              ScanDesk PDF Tools
             </div>
             <div className="space-y-0.5">
               {DIRECT_PDF_TOOLS.map((tool) => {
                 const Icon = tool.icon;
-                const active = activeView === 'tools' && activePdfTool === tool.id;
+                const active =
+                  (activeView === 'documents' || activeView === 'tools') &&
+                  activePdfTool === tool.id;
                 return (
                   <button
                     key={tool.id}

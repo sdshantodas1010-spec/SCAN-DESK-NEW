@@ -17,6 +17,14 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ScanDocument, ScannedPage } from '../types/scanner';
 import { DEFAULT_WATERMARK, loadImage } from './imageProcessing';
 
+function toCloudCategory(
+  cat: ScanDocument['category']
+): 'Notes' | 'ID Cards' | 'Contracts' | 'Receipts' {
+  if (cat === 'ID Cards') return 'ID Cards';
+  if (cat === 'PDFs') return 'Contracts';
+  return 'Notes';
+}
+
 interface CloudPagePayload {
   pageId: string;
   pageIndex?: number;
@@ -199,12 +207,13 @@ export async function syncDocumentToCloud(
       scanDoc.deletedAt && scanDoc.deletedAt > 0 ? Math.round(scanDoc.deletedAt) : 0;
 
     const existingSnap = await getDoc(ref);
+    const cloudCat = toCloudCategory(scanDoc.category);
     if (!existingSnap.exists()) {
       await setDoc(ref, {
         docId: safeId,
         ownerId: userId,
         title: cleanTitle,
-        category: scanDoc.category,
+        category: cloudCat,
         isIdCard: Boolean(scanDoc.isIdCard),
         receiptTotal,
         deletedAt: deletedAtValue,
@@ -216,7 +225,7 @@ export async function syncDocumentToCloud(
     } else {
       await updateDoc(ref, {
         title: cleanTitle,
-        category: scanDoc.category,
+        category: cloudCat,
         isIdCard: Boolean(scanDoc.isIdCard),
         receiptTotal,
         deletedAt: deletedAtValue,
@@ -422,7 +431,7 @@ export async function createShareableLink(
       shareId,
       ownerId: userId,
       title: cleanTitle,
-      category: scanDoc.category,
+      category: toCloudCategory(scanDoc.category),
       allowDownload,
       expiresAtMs,
       pageCount: compactPages.length,

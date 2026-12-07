@@ -14,12 +14,15 @@ import {
   Lightbulb,
   ListChecks,
   Loader2,
+  Mic,
+  MicOff,
   PenTool,
   Play,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
+  Volume2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -28,13 +31,19 @@ import {
   StudyExamProfile,
   StudyMcqQuestion,
   StudyPack,
+  StudyVivaQuestion,
   StudyWrittenQuestion,
+  VivaExamResult,
+  VivaRoundType,
   WrittenExamResult,
 } from '../types/scanner';
+import { FIRST_YEAR_SECOND_SEM_COURSES } from '../data/semesterCourses';
 import { ApiRequestError, postApiJson } from '../utils/apiClient';
 import {
   buildLocalStudyPack,
+  buildLocalVivaQuestions,
   buildLocalWrittenExam,
+  gradeVivaOffline,
   gradeWrittenExamOffline,
   hasEnoughTextForLocalStudy,
 } from '../utils/localStudyGenerator';
@@ -48,12 +57,15 @@ interface ScholarExamHallProps {
   outputLanguage: 'auto' | 'English' | 'Bengali' | 'Bilingual';
   examProfile: StudyExamProfile;
   difficultySets: Partial<Record<StudyDifficulty, StudyMcqQuestion[]>>;
+  initialMode?: 'mcq' | 'written' | 'viva';
+  onSelectSemesterTopic?: (courseTitle: string, topicTitle: string, content: string) => void;
   onAskMentorQuestion?: (prompt: string) => void;
 }
 
-type ExamHallMode = 'mcq' | 'written';
+type ExamHallMode = 'mcq' | 'written' | 'viva';
 type McqStage = 'setup' | 'running' | 'result';
 type WrittenStage = 'setup' | 'running' | 'graded';
+type VivaStage = 'setup' | 'running' | 'graded';
 
 const LEVEL_OPTIONS: Array<{
   id: StudyDifficulty;
@@ -215,11 +227,21 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
   outputLanguage,
   examProfile,
   difficultySets,
+  initialMode,
+  onSelectSemesterTopic,
   onAskMentorQuestion,
 }) => {
-  const [hallMode, setHallMode] = useState<ExamHallMode>('mcq');
+  const [hallMode, setHallMode] = useState<ExamHallMode>(initialMode || 'mcq');
   const [hallError, setHallError] = useState<string | null>(null);
   const [hallNotice, setHallNotice] = useState<string | null>(null);
+  const [showQuickCoursePicker, setShowQuickCoursePicker] = useState<boolean>(false);
+  const [quickCourseId, setQuickCourseId] = useState<string>(FIRST_YEAR_SECOND_SEM_COURSES[0]?.id || 'cse-1201');
+
+  useEffect(() => {
+    if (initialMode) {
+      setHallMode(initialMode);
+    }
+  }, [initialMode]);
 
   // ==================== TIMED MCQ EXAM STATE ====================
   const [mcqStage, setMcqStage] = useState<McqStage>('setup');
@@ -260,8 +282,33 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
   const [writtenElapsedSec, setWrittenElapsedSec] = useState<number>(0);
   const [writtenResult, setWrittenResult] = useState<WrittenExamResult | null>(null);
   const [expandedModelAnswers, setExpandedModelAnswers] = useState<Record<string, boolean>>({});
+
+  // ==================== VIVA BOARD (মৌখিক পরীক্ষা) STATE ====================
+  const [vivaStage, setVivaStage] = useState<VivaStage>('setup');
+  const [vivaType, setVivaType] = useState<VivaRoundType>('theory');
+  const [vivaLevel, setVivaLevel] = useState<StudyDifficulty>('medium');
+  const [vivaTopicPrompt, setVivaTopicPrompt] = useState<string>('');
+  const [vivaCount, setVivaCount] = useState<number>(5);
+  const [vivaGenerating, setVivaGenerating] = useState<boolean>(false);
+  const [vivaGrading, setVivaGrading] = useState<boolean>(false);
+
+  const [vivaTitle, setVivaTitle] = useState<string>('');
+  const [vivaQuestions, setVivaQuestions] = useState<StudyVivaQuestion[]>([]);
+  const [vivaAnswers, setVivaAnswers] = useState<Record<string, string>>({});
+  const [vivaPhotos, setVivaPhotos] = useState<Record<string, string>>({});
+  const [vivaActiveIdx, setVivaActiveIdx] = useState<number>(0);
+  const [vivaHintsShown, setVivaHintsShown] = useState<Record<string, boolean>>({});
+  const [vivaElapsedSec, setVivaElapsedSec] = useState<number>(0);
+  const [vivaResult, setVivaResult] = useState<VivaExamResult | null>(null);
+  const [expandedVivaModels, setExpandedVivaModels] = useState<Record<string, boolean>>({});
+  const [vivaSpeakingQId, setVivaSpeakingQId] = useState<string | null>(null);
+  const [vivaListeningQId, setVivaListeningQId] = useState<string | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const speechRecRef = useRef<any>(null);
+
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const photoTargetQIdRef = useRef<string | null>(null);
+  const photoTargetModeRef = useRef<'written' | 'viva'>('written');
 
   const effectiveContext = useMemo(
     () => buildSynthesizedNotesContext(studyPack, sourceText),
@@ -324,6 +371,30 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hallMode, writtenStage, writtenGrading]);
+
+  // Live Viva elapsed clock + speech cleanup on unmount
+  useEffect(() => {
+    if (hallMode !== 'viva' || vivaStage !== 'running' || vivaGrading) return;
+    const id = window.setInterval(() => {
+      setVivaElapsedSec((e) => e + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hallMode, vivaStage, vivaGrading]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+  }, []);
 
   const prepareSourceImages = async (): Promise<Array<{ base64: string; mimeType: string }>> => {
     if (sourceThumbs.length === 0 || effectiveContext.length > 2600) return [];
@@ -613,13 +684,240 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
   const handlePhotoAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     const targetQId = photoTargetQIdRef.current;
+    const targetMode = photoTargetModeRef.current;
     e.target.value = '';
     if (!file || !targetQId) return;
     try {
       const jpeg = await compressFileToCompactJpeg(file, 1200);
-      setWrittenPhotos((prev) => ({ ...prev, [targetQId]: jpeg }));
+      if (targetMode === 'viva') {
+        setVivaPhotos((prev) => ({ ...prev, [targetQId]: jpeg }));
+      } else {
+        setWrittenPhotos((prev) => ({ ...prev, [targetQId]: jpeg }));
+      }
     } catch (err) {
       setHallError(err instanceof Error ? err.message : 'Failed to attach handwritten photo.');
+    }
+  };
+
+  // ==================== START VIVA BOARD ("মৌখিক পরীক্ষা") ====================
+  const stopVivaAudio = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setVivaSpeakingQId(null);
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+      speechRecRef.current = null;
+    }
+    setVivaListeningQId(null);
+  };
+
+  const handleSpeakVivaQuestion = (q: StudyVivaQuestion) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setHallNotice('Voice playback is not supported in this browser.');
+      return;
+    }
+    if (vivaSpeakingQId === q.id) {
+      window.speechSynthesis.cancel();
+      setVivaSpeakingQId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(q.question);
+    utter.rate = 0.98;
+    utter.onend = () => setVivaSpeakingQId(null);
+    utter.onerror = () => setVivaSpeakingQId(null);
+    setVivaSpeakingQId(q.id);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const handleToggleVivaMic = (qId: string) => {
+    if (vivaListeningQId === qId) {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      setVivaListeningQId(null);
+      return;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win = window as any;
+    const SpeechRecCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRecCtor) {
+      setHallNotice('Voice dictation works best in Chrome/Edge. You can type or attach a note photo anytime.');
+      return;
+    }
+
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    const rec = new SpeechRecCtor();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = outputLanguage === 'Bengali' ? 'bn-BD' : 'en-US';
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rec.onresult = (event: any) => {
+      let transcript = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          transcript += `${event.results[i][0].transcript} `;
+        }
+      }
+      const clean = transcript.trim();
+      if (clean) {
+        setVivaAnswers((prev) => ({
+          ...prev,
+          [qId]: prev[qId]?.trim() ? `${prev[qId].trim()} ${clean}` : clean,
+        }));
+      }
+    };
+    rec.onerror = () => {
+      setVivaListeningQId(null);
+    };
+    rec.onend = () => {
+      setVivaListeningQId((curr) => (curr === qId ? null : curr));
+    };
+
+    speechRecRef.current = rec;
+    setVivaListeningQId(qId);
+    rec.start();
+  };
+
+  const handleStartVivaBoard = async () => {
+    stopVivaAudio();
+    setHallError(null);
+    setHallNotice(null);
+    const cleanTopic = vivaTopicPrompt.trim();
+    const safeCount = Math.max(2, Math.min(10, Math.round(Number(vivaCount) || 5)));
+
+    if (!cleanTopic && !effectiveContext && sourceThumbs.length === 0) {
+      setHallError(
+        'Pick a 1st Year 2nd Semester topic above OR type any viva topic to begin the Viva Board.'
+      );
+      return;
+    }
+
+    setVivaGenerating(true);
+    try {
+      const compactImages = cleanTopic && !effectiveContext ? [] : await prepareSourceImages();
+      const res = await postApiJson<{
+        title?: string;
+        totalMarks?: number;
+        questions?: StudyVivaQuestion[];
+      }>('/api/study-pack/viva-questions', {
+        text: effectiveContext,
+        images: compactImages,
+        customTopic: cleanTopic,
+        title: cleanTopic || studyPack?.title || sourceTitle,
+        subject: studyPack?.subject || cleanTopic || '1st Year 2nd Semester',
+        language: outputLanguage,
+        difficulty: vivaLevel,
+        vivaType,
+        questionCount: safeCount,
+        existingQuestions: vivaQuestions.map((q) => q.question),
+      });
+
+      const qs = Array.isArray(res.questions) ? res.questions : [];
+      if (qs.length === 0) {
+        throw new Error('Could not generate Viva Board questions.');
+      }
+
+      setVivaQuestions(qs);
+      setVivaTitle(res.title || cleanTopic || studyPack?.title || sourceTitle);
+      setVivaAnswers({});
+      setVivaPhotos({});
+      setVivaActiveIdx(0);
+      setVivaHintsShown({});
+      setVivaElapsedSec(0);
+      setVivaResult(null);
+      setExpandedVivaModels({});
+      setVivaStage('running');
+    } catch (err) {
+      if (
+        isOfflineFallbackError(err) &&
+        (hasEnoughTextForLocalStudy(effectiveContext) || cleanTopic.length > 2)
+      ) {
+        const localViva = buildLocalVivaQuestions(
+          cleanTopic || studyPack?.title || sourceTitle,
+          effectiveContext,
+          safeCount,
+          vivaLevel,
+          vivaType
+        );
+        setVivaQuestions(localViva.questions);
+        setVivaTitle(localViva.title);
+        setVivaAnswers({});
+        setVivaPhotos({});
+        setVivaActiveIdx(0);
+        setVivaHintsShown({});
+        setVivaElapsedSec(0);
+        setVivaResult(null);
+        setExpandedVivaModels({});
+        setVivaStage('running');
+        setHallNotice('Built Viva Board using Offline Rubric Engine.');
+      } else {
+        setHallError(
+          err instanceof Error ? err.message : 'Unable to start Viva Board right now.'
+        );
+      }
+    } finally {
+      setVivaGenerating(false);
+    }
+  };
+
+  const handleSubmitVivaForGrading = async () => {
+    if (vivaQuestions.length === 0 || vivaGrading) return;
+    stopVivaAudio();
+    setHallError(null);
+    setVivaGrading(true);
+
+    try {
+      const payloadItems = vivaQuestions.map((q) => ({
+        questionId: q.id,
+        question: q.question,
+        marks: q.marks,
+        keyPointsToMention: q.keyPointsToMention,
+        idealVivaAnswer: q.idealVivaAnswer,
+        studentAnswer: vivaAnswers[q.id] || '',
+        answerImageBase64: vivaPhotos[q.id] || undefined,
+      }));
+
+      const graded = await postApiJson<VivaExamResult>('/api/study-pack/grade-viva', {
+        title: vivaTitle,
+        subject: studyPack?.subject || vivaTopicPrompt.trim() || '1st Year 2nd Semester',
+        language: outputLanguage,
+        studyContext: effectiveContext.slice(0, 8000),
+        items: payloadItems,
+      });
+
+      setVivaResult(graded);
+      setVivaStage('graded');
+    } catch (err) {
+      if (isOfflineFallbackError(err)) {
+        const offline = gradeVivaOffline(vivaQuestions, vivaAnswers);
+        setVivaResult(offline);
+        setVivaStage('graded');
+        setHallNotice('Evaluated Viva answers using Offline Viva Rubric.');
+      } else {
+        setHallError(
+          err instanceof Error ? err.message : 'Unable to evaluate Viva responses right now.'
+        );
+      }
+    } finally {
+      setVivaGrading(false);
     }
   };
 
@@ -700,6 +998,58 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
     downloadWordDocument(`${writtenTitle}_Graded_Khata`, lines.join('\n'));
   };
 
+  const vivaTotalMaxMarks = useMemo(
+    () => vivaQuestions.reduce((s, q) => s + q.marks, 0),
+    [vivaQuestions]
+  );
+
+  const vivaAttemptedCount = useMemo(
+    () =>
+      vivaQuestions.filter(
+        (q) => (vivaAnswers[q.id] || '').trim().length > 0 || Boolean(vivaPhotos[q.id])
+      ).length,
+    [vivaQuestions, vivaAnswers, vivaPhotos]
+  );
+
+  const exportVivaResultToDoc = () => {
+    if (!vivaResult) return;
+    const lines: string[] = [
+      `# ${vivaTitle} — Graded Viva Board Report`,
+      `Score: ${vivaResult.totalAwarded} / ${vivaResult.totalMax} (${vivaResult.percentage}% · Grade ${vivaResult.letterGrade})`,
+      `Duration: ${formatClock(vivaElapsedSec)}`,
+      '',
+      '## Board Overall Remark',
+      vivaResult.overallBoardRemark,
+      '',
+    ];
+
+    vivaQuestions.forEach((q, idx) => {
+      const g = vivaResult.grades.find((item) => item.questionId === q.id);
+      lines.push(`### V${idx + 1}. (${q.marks} Marks · ${q.topic}) ${q.question}`);
+      lines.push(`**Your Answer:** ${vivaAnswers[q.id]?.trim() || '(Diagram/Note image or skipped)'}`);
+      if (g) {
+        lines.push(
+          `**Score:** ${g.marksAwarded} / ${g.maxMarks} (${g.verdict}) · Clarity ${g.clarityScore}/10 · Depth ${g.depthScore}/10`
+        );
+        if (g.whatWorked.length > 0) lines.push(`- What Worked: ${g.whatWorked.join('; ')}`);
+        if (g.missingPoints.length > 0) lines.push(`- Missing Points: ${g.missingPoints.join('; ')}`);
+        lines.push(`- Examiner Feedback: ${g.examinerFeedback}`);
+        lines.push(`- Ideal Viva Answer: ${g.idealVivaAnswer}`);
+        lines.push(`- Follow-Up Counter-Question: ${g.nextCounterQuestion}`);
+      }
+      lines.push('');
+    });
+
+    downloadWordDocument(`${vivaTitle}_Viva_Report`, lines.join('\n'));
+  };
+
+  const quickCourseObj = useMemo(
+    () =>
+      FIRST_YEAR_SECOND_SEM_COURSES.find((c) => c.id === quickCourseId) ||
+      FIRST_YEAR_SECOND_SEM_COURSES[0],
+    [quickCourseId]
+  );
+
   return (
     <div className="space-y-5">
       <input
@@ -710,50 +1060,127 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
         onChange={(e) => void handlePhotoAttach(e)}
       />
 
-      {/* Exam Hall Mode Switcher */}
-      <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-            University Exam Hall
+      {/* Exam Hall Mode Switcher + Active Course/Topic Bar */}
+      <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+              University Exam &amp; Viva Hall
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Active Material: <strong className="text-slate-900 dark:text-white">{studyPack?.title || sourceTitle}</strong>
+            </p>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Take a timed MCQ test or sit for a full Written Exam (লিখিত পরীক্ষা) with instant AI খাতা (script) grading.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-stone-200/70 dark:bg-[#111827] border border-stone-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setHallMode('mcq');
+                setHallError(null);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                hallMode === 'mcq'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              <span>Timed MCQ Exam</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHallMode('written');
+                setHallError(null);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                hallMode === 'written'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5" />
+              <span>Written Exam (লিখিত)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHallMode('viva');
+                setHallError(null);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                hallMode === 'viva'
+                  ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>Viva Board (মৌখিক)</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-200/70 dark:bg-[#111827] border border-stone-200 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              setHallMode('mcq');
-              setHallError(null);
-            }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
-              hallMode === 'mcq'
-                ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <ListChecks className="w-3.5 h-3.5" />
-            <span>Timed MCQ Exam</span>
-          </button>
+        {onSelectSemesterTopic && (
+          <div className="pt-2 border-t border-stone-200/80 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Want to change topic for this test? Switch any 1st Year 2nd Semester topic directly here:
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowQuickCoursePicker((v) => !v)}
+                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {showQuickCoursePicker ? 'Hide 1-2 Course Picker' : 'Switch 1-2 Course / Topic'}
+              </button>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setHallMode('written');
-              setHallError(null);
-            }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
-              hallMode === 'written'
-                ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <PenTool className="w-3.5 h-3.5" />
-            <span>Written Exam &amp; AI Grading</span>
-          </button>
-        </div>
+            {showQuickCoursePicker && quickCourseObj && (
+              <div className="mt-3 p-3.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {FIRST_YEAR_SECOND_SEM_COURSES.map((course) => (
+                    <button
+                      key={course.id}
+                      type="button"
+                      onClick={() => setQuickCourseId(course.id)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                        quickCourseObj.id === course.id
+                          ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200'
+                          : 'border-stone-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-teal-500'
+                      }`}
+                    >
+                      {course.code}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {quickCourseObj.topics.map((topic) => (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectSemesterTopic(
+                          `${quickCourseObj.code} ${quickCourseObj.title}`,
+                          topic.title,
+                          topic.content
+                        );
+                        setShowQuickCoursePicker(false);
+                        setHallNotice(`Loaded topic: ${quickCourseObj.code} — ${topic.title}`);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#0f1520] hover:border-teal-500 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer text-left"
+                    >
+                      {topic.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {hallError && (
@@ -1647,6 +2074,7 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            photoTargetModeRef.current = 'written';
                             photoTargetQIdRef.current = q.id;
                             photoInputRef.current?.click();
                           }}
@@ -1927,6 +2355,648 @@ export const ScholarExamHall: React.FC<ScholarExamHallProps> = ({
                             Reference A+ Model Answer
                           </div>
                           {grade.modelAnswer}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ==================== MODE 3: VIVA BOARD (মৌখিক পরীক্ষা) ==================== */}
+      {hallMode === 'viva' && (
+        <>
+          {vivaStage === 'setup' && (
+            <section className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  University Viva Board Simulator (মৌখিক পরীক্ষা ও AI খাতা মূল্যায়ন)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Face an AI Viva Examiner just like your semester viva board. Speak via mic, type your defense, or attach a diagram sketch — AI grades every answer with Clarity &amp; Depth scores plus follow-up counter-questions.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Viva Topic Focus (optional if a 1-2 Course Topic or Note is active)
+                </label>
+                <input
+                  type="text"
+                  value={vivaTopicPrompt}
+                  onChange={(e) => setVivaTopicPrompt(e.target.value)}
+                  placeholder={
+                    effectiveContext
+                      ? `Leave blank to examine "${studyPack?.title || sourceTitle}", or type a specific viva focus...`
+                      : 'e.g. Polymorphism & Dynamic Dispatch, BST Deletion Cases, Eigenvalues...'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-teal-600"
+                />
+              </div>
+
+              {/* Viva Board Format */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Viva Board Style
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[
+                    {
+                      id: 'theory' as VivaRoundType,
+                      title: 'Theory Oral Viva',
+                      desc: 'Core definitions, why/how reasoning & conceptual differences (3–5 Marks each)',
+                    },
+                    {
+                      id: 'lab_practical' as VivaRoundType,
+                      title: 'Lab & Practical Defense',
+                      desc: 'Code/circuit tracing, debugging decisions & edge cases (3–5 Marks each)',
+                    },
+                    {
+                      id: 'rapid_fire' as VivaRoundType,
+                      title: 'Rapid-Fire Viva Board',
+                      desc: 'Crisp 1–2 sentence instant defense questions (2 Marks each)',
+                    },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setVivaType(mode.id)}
+                      className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                        vivaType === mode.id
+                          ? 'border-teal-600 bg-white dark:bg-[#111827]'
+                          : 'border-stone-200 dark:border-slate-800 bg-white/60 dark:bg-[#111622] hover:border-teal-500/50'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        {mode.title}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                        {mode.desc}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Difficulty + Count */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Examiner Strictness &amp; Difficulty
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {LEVEL_OPTIONS.map((lvl) => {
+                    const active = vivaLevel === lvl.id;
+                    return (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => setVivaLevel(lvl.id)}
+                        className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'border-teal-600 bg-white dark:bg-[#111827]'
+                            : 'border-stone-200 dark:border-slate-800 bg-white/60 dark:bg-[#111622] hover:border-teal-500/50'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {lvl.shortLabel}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                          {lvl.hint}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-stone-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Viva Questions:
+                  </span>
+                  {[3, 5, 8].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setVivaCount(cnt)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold cursor-pointer ${
+                        vivaCount === cnt
+                          ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200'
+                          : 'border-stone-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {cnt} Qs
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={vivaGenerating}
+                  onClick={() => void handleStartVivaBoard()}
+                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-55 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-sm"
+                >
+                  {vivaGenerating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Preparing Viva Board...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-4 h-4" />
+                      <span>Enter Viva Board ({vivaCount} Questions)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {vivaStage === 'running' && vivaQuestions.length > 0 && (
+            <div className="space-y-4">
+              {/* Sticky Viva Bar */}
+              <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 sticky top-3 z-20">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {vivaTitle} — Live Viva Board
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    Answered {vivaAttemptedCount}/{vivaQuestions.length} · Total Marks: {vivaTotalMaxMarks}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 tabular-nums">
+                  <div className="px-3 py-1.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-slate-800 dark:text-slate-200 font-mono text-xs font-bold flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    <span>{formatClock(vivaElapsedSec)}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={vivaGrading}
+                    onClick={() => void handleSubmitVivaForGrading()}
+                    className="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-55 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {vivaGrading ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>AI Examiner Grading Viva...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Award className="w-3.5 h-3.5" />
+                        <span>Submit Viva for AI Grading</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Question Strip */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {vivaQuestions.map((q, idx) => {
+                  const hasWork =
+                    (vivaAnswers[q.id] || '').trim().length > 0 || Boolean(vivaPhotos[q.id]);
+                  const active = idx === vivaActiveIdx;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setVivaActiveIdx(idx)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer tabular-nums ${
+                        active
+                          ? 'border-teal-600 bg-teal-600 text-white'
+                          : hasWork
+                          ? 'border-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          : 'border-stone-200 dark:border-slate-700 bg-[#faf9f5] dark:bg-[#0f1520] text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      V{idx + 1} · {q.marks}m
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Viva Question Card */}
+              {(() => {
+                const q = vivaQuestions[Math.min(vivaActiveIdx, vivaQuestions.length - 1)];
+                if (!q) return null;
+                const answerText = vivaAnswers[q.id] || '';
+                const wordCount = answerText.trim() ? answerText.trim().split(/\s+/).length : 0;
+                const attachedPhoto = vivaPhotos[q.id];
+                const showHint = !!vivaHintsShown[q.id];
+                const isSpeaking = vivaSpeakingQId === q.id;
+                const isListening = vivaListeningQId === q.id;
+
+                return (
+                  <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1.5 flex-1">
+                        <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            Viva Question {vivaActiveIdx + 1} of {vivaQuestions.length}
+                          </span>
+                          {' · '}
+                          <span className="font-semibold text-teal-700 dark:text-teal-400">
+                            {q.marks} Marks
+                          </span>
+                          {' · '}
+                          <span>{q.topic}</span>
+                        </div>
+                        <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug whitespace-pre-line">
+                          &ldquo;{q.question}&rdquo;
+                        </h4>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSpeakVivaQuestion(q)}
+                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                            isSpeaking
+                              ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                              : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-slate-700 dark:text-slate-200 hover:border-teal-500'
+                          }`}
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>{isSpeaking ? 'Stop Audio' : 'Listen'}</span>
+                        </button>
+
+                        {q.hint && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVivaHintsShown((prev) => ({ ...prev, [q.id]: !showHint }))
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-amber-500 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <HelpCircle className="w-3.5 h-3.5" />
+                            <span>{showHint ? 'Hide Hint' : 'Examiner Hint'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {showHint && q.hint && (
+                      <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                        <Lightbulb className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>{q.hint}</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>Speak via microphone or type your direct viva response below</span>
+                        <span className="font-mono">{wordCount} words</span>
+                      </div>
+                      <textarea
+                        rows={6}
+                        value={answerText}
+                        onChange={(e) =>
+                          setVivaAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        placeholder="Speak or type as you would answer your viva examiner face-to-face: direct definition -> why/how it works -> brief example..."
+                        className="w-full p-3.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-xs sm:text-sm text-slate-900 dark:text-white leading-relaxed focus:outline-none focus:border-teal-600"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleVivaMic(q.id)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                            isListening
+                              ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                              : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] text-slate-700 dark:text-slate-200 hover:border-teal-500'
+                          }`}
+                        >
+                          {isListening ? (
+                            <>
+                              <MicOff className="w-3.5 h-3.5" />
+                              <span>Stop Voice Input</span>
+                            </>
+                          ) : (
+                            <>
+                              <Mic className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                              <span>Speak Answer (Mic)</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            photoTargetModeRef.current = 'viva';
+                            photoTargetQIdRef.current = q.id;
+                            photoInputRef.current?.click();
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                          <span>{attachedPhoto ? 'Replace Diagram' : 'Attach Diagram / Sketch'}</span>
+                        </button>
+
+                        {attachedPhoto && (
+                          <div className="flex items-center gap-2">
+                            <img
+                              src={attachedPhoto}
+                              alt="Viva sketch"
+                              className="w-10 h-10 rounded-lg object-cover border border-stone-300 dark:border-slate-700"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVivaPhotos((prev) => {
+                                  const next = { ...prev };
+                                  delete next[q.id];
+                                  return next;
+                                })
+                              }
+                              className="p-1 text-rose-500 hover:text-rose-700 cursor-pointer"
+                              title="Remove diagram"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={vivaActiveIdx === 0}
+                          onClick={() => setVivaActiveIdx((i) => Math.max(0, i - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Prev
+                        </button>
+                        {vivaActiveIdx < vivaQuestions.length - 1 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVivaActiveIdx((i) => Math.min(vivaQuestions.length - 1, i + 1))
+                            }
+                            className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Next Viva Question
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={vivaGrading}
+                            onClick={() => void handleSubmitVivaForGrading()}
+                            className="px-4 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-55 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {vivaGrading ? 'Grading Viva...' : 'Finish & Grade Viva'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {vivaStage === 'graded' && vivaResult && (
+            <div className="space-y-5">
+              {/* Viva Khata Grade Banner */}
+              <div className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="w-16 h-16 rounded-2xl bg-teal-600 text-white flex flex-col items-center justify-center shrink-0 tabular-nums">
+                      <span className="text-[10px] font-mono uppercase opacity-85">Viva</span>
+                      <span className="text-2xl font-extrabold leading-none">
+                        {vivaResult.letterGrade}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                        AI Viva Khata Evaluation Complete
+                      </div>
+                      <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                        {vivaTitle}
+                      </h3>
+                      <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                        Viva Marks:{' '}
+                        <strong>
+                          {vivaResult.totalAwarded} / {vivaResult.totalMax}
+                        </strong>{' '}
+                        ({vivaResult.percentage}%) · Duration: {formatClock(vivaElapsedSec)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={exportVivaResultToDoc}
+                      className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-sky-500" />
+                      <span>Viva Report .DOC</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVivaAnswers({});
+                        setVivaPhotos({});
+                        setVivaResult(null);
+                        setVivaActiveIdx(0);
+                        setVivaElapsedSec(0);
+                        setVivaStage('running');
+                      }}
+                      className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-[#111622] hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Retake Viva</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setVivaStage('setup')}
+                      className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>New Viva Board</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                  <strong className="text-slate-900 dark:text-white">Board Overall Remark: </strong>
+                  {vivaResult.overallBoardRemark}
+                </div>
+              </div>
+
+              {/* Per-Question Viva Khata Breakdown */}
+              <div className="space-y-4">
+                {vivaQuestions.map((q, idx) => {
+                  const grade = vivaResult.grades.find((g) => g.questionId === q.id);
+                  if (!grade) return null;
+                  const showModel = !!expandedVivaModels[q.id];
+                  const studentAns = (vivaAnswers[q.id] || '').trim();
+                  const photo = vivaPhotos[q.id];
+                  const verdictBadge =
+                    grade.verdict === 'Distinction'
+                      ? 'text-emerald-700 dark:text-emerald-300 border-emerald-300 bg-emerald-50 dark:bg-emerald-950/50'
+                      : grade.verdict === 'Confident'
+                      ? 'text-sky-700 dark:text-sky-300 border-sky-300 bg-sky-50 dark:bg-sky-950/50'
+                      : grade.verdict === 'Partial'
+                      ? 'text-amber-700 dark:text-amber-300 border-amber-300 bg-amber-50 dark:bg-amber-950/50'
+                      : 'text-rose-700 dark:text-rose-300 border-rose-300 bg-rose-50 dark:bg-rose-950/50';
+
+                  return (
+                    <div
+                      key={q.id}
+                      className="bg-[#faf9f5] dark:bg-[#0f1520] border border-stone-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 flex-1 min-w-[220px]">
+                          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            Viva {idx + 1} · {q.topic}
+                          </div>
+                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {q.question}
+                          </h4>
+                        </div>
+
+                        <span
+                          className={`px-3 py-1 rounded-lg border text-xs font-bold shrink-0 tabular-nums ${verdictBadge}`}
+                        >
+                          {grade.marksAwarded} / {grade.maxMarks} · {grade.verdict}
+                        </span>
+                      </div>
+
+                      {/* Clarity & Depth Meters */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span>Spoken Clarity &amp; Structure</span>
+                            <span className="font-mono text-teal-700 dark:text-teal-400">
+                              {grade.clarityScore}/10
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-teal-600 rounded-full"
+                              style={{ width: `${Math.min(100, grade.clarityScore * 10)}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span>Technical Depth &amp; Precision</span>
+                            <span className="font-mono text-sky-700 dark:text-sky-400">
+                              {grade.depthScore}/10
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-sky-600 rounded-full"
+                              style={{ width: `${Math.min(100, grade.depthScore * 10)}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {(studentAns || photo) && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#111622] border border-stone-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                            Your Viva Defense
+                          </div>
+                          {studentAns && <p className="whitespace-pre-line">{studentAns}</p>}
+                          {photo && (
+                            <img
+                              src={photo}
+                              alt={`Viva diagram ${idx + 1}`}
+                              className="max-h-40 rounded-lg border border-stone-200 dark:border-slate-700 object-contain"
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        {grade.whatWorked.length > 0 && (
+                          <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-900 space-y-1">
+                            <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                              What Worked Well
+                            </div>
+                            <ul className="space-y-1 text-emerald-950 dark:text-emerald-100">
+                              {grade.whatWorked.map((s, si) => (
+                                <li key={si}>• {s}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {grade.missingPoints.length > 0 && (
+                          <div className="p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-900 space-y-1">
+                            <div className="font-bold text-rose-800 dark:text-rose-300">
+                              Missed Key Concepts
+                            </div>
+                            <ul className="space-y-1 text-rose-950 dark:text-rose-100">
+                              {grade.missingPoints.map((d, di) => (
+                                <li key={di}>• {d}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-xs text-slate-700 dark:text-slate-300">
+                        <strong className="text-slate-900 dark:text-white">Examiner Feedback: </strong>
+                        {grade.examinerFeedback}
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/60 text-xs space-y-1.5">
+                        <div className="font-bold text-amber-900 dark:text-amber-300">
+                          Examiner Counter-Question to Prepare Next:
+                        </div>
+                        <p className="text-amber-950 dark:text-amber-100">{grade.nextCounterQuestion}</p>
+                        {onAskMentorQuestion && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onAskMentorQuestion(
+                                `Prepare me for this follow-up Viva counter-question on "${q.topic}": "${grade.nextCounterQuestion}"`
+                              )
+                            }
+                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline flex items-center gap-1 cursor-pointer pt-0.5"
+                          >
+                            <Brain className="w-3.5 h-3.5" />
+                            <span>Practice Counter-Question with AI Mentor</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedVivaModels((prev) => ({
+                              ...prev,
+                              [q.id]: !showModel,
+                            }))
+                          }
+                          className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          {showModel ? 'Hide Ideal Spoken Answer' : 'View Ideal Spoken Viva Answer'}
+                        </button>
+                      </div>
+
+                      {showModel && (
+                        <div className="p-3.5 rounded-xl bg-white dark:bg-[#111622] border border-teal-500/30 text-xs text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                          <div className="font-bold text-teal-700 dark:text-teal-400 mb-1">
+                            Model Spoken Viva Answer
+                          </div>
+                          {grade.idealVivaAnswer}
                         </div>
                       )}
                     </div>

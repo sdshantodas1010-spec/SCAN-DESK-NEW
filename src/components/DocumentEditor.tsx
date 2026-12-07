@@ -105,10 +105,10 @@ const FILTER_OPTIONS: Array<{ id: ScanFilter; label: string; desc: string }> = [
 const WATERMARK_PRESETS = ['CONFIDENTIAL', 'COPY ONLY', 'VERIFIED', 'DRAFT'];
 const ANNOTATION_COLORS = ['#0f172a', '#0f766e', '#dc2626', '#1d4ed8'];
 const VALID_FOLDERS: Array<Exclude<DocCategory, 'All'>> = [
-  'Receipts',
-  'Contracts',
-  'ID Cards',
   'Notes',
+  'Assignments',
+  'PDFs',
+  'ID Cards',
 ];
 
 export const DocumentEditor: React.FC<DocumentEditorProps> = ({
@@ -1038,10 +1038,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             aria-label="Document folder"
             className="hidden md:block text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 cursor-pointer focus:outline-none focus:border-teal-600"
           >
-            <option value="Receipts">Receipts</option>
-            <option value="Contracts">Contracts</option>
-            <option value="ID Cards">ID Cards</option>
             <option value="Notes">Notes</option>
+            <option value="Assignments">Assignments</option>
+            <option value="PDFs">PDFs</option>
+            <option value="ID Cards">ID Cards</option>
           </select>
         </div>
 
@@ -2254,7 +2254,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
               <div className="space-y-4">
                 <div>
                   <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
-                    Optical Character, Tables &amp; Smart Receipt AI
+                    Optical Character &amp; Handwriting OCR
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     Extract handwritten Bengali/English notes, tables, or run 100% private offline OCR.

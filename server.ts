@@ -375,7 +375,7 @@ app.post('/api/ocr', async (req, res) => {
       safeTargetLang !== 'none' && resolvedMode === 'translate'
         ? `Also provide a natural, accurate full translation of the extracted text into ${safeTargetLang} in translatedText.`
         : 'Set translatedText to empty string unless translation was requested.',
-      'Suggest a concise 3-6 word document title, best folder category (Receipts, ID Cards, Contracts, or Notes), receiptTotal (only if receipt/invoice/bill, else empty string), and up to 6 key structured metadata fields.',
+      'Suggest a concise 3-6 word document title, best folder category (Notes, Assignments, PDFs, or ID Cards), receiptTotal (only if a fee receipt/bill, else empty string), and up to 6 key structured metadata fields.',
     ];
 
     const runOcrRequest = async () => {
@@ -422,7 +422,7 @@ app.post('/api/ocr', async (req, res) => {
                 detectedCategory: {
                   type: Type.STRING,
                   description:
-                    'Best matching folder: Receipts, ID Cards, Contracts, or Notes.',
+                    'Best matching folder: Notes, Assignments, PDFs, or ID Cards.',
                 },
                 receiptTotal: {
                   type: Type.STRING,
@@ -1871,6 +1871,487 @@ app.post('/api/study-pack/grade-written-exam', async (req, res) => {
     });
   } catch (err) {
     console.error('Grade written exam error:', err);
+    const { status, code, message } = classifyGeminiHttpError(err);
+    res.status(status).json({ error: message, code });
+  }
+});
+
+app.post('/api/study-pack/viva-questions', async (req, res) => {
+  try {
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      'local';
+    if (isAiRateLimited(clientIp)) {
+      res.status(429).json({
+        error: 'Rate limit reached. Please wait a few seconds before starting another Viva session.',
+      });
+      return;
+    }
+
+    const {
+      text,
+      images,
+      customTopic = '',
+      title,
+      subject,
+      language = 'auto',
+      difficulty = 'medium',
+      vivaType = 'theory',
+      questionCount = 5,
+      existingQuestions = [],
+    } = req.body as {
+      text?: string;
+      images?: Array<{ base64: string; mimeType?: string }>;
+      customTopic?: string;
+      title?: string;
+      subject?: string;
+      language?: string;
+      difficulty?: 'mixed' | 'easy' | 'medium' | 'hard';
+      vivaType?: 'theory' | 'lab_practical' | 'rapid_fire';
+      questionCount?: number;
+      existingQuestions?: string[];
+    };
+
+    const cleanText = typeof text === 'string' ? text.trim().slice(0, 32000) : '';
+    const cleanTopic = typeof customTopic === 'string' ? customTopic.trim().slice(0, 240) : '';
+    const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+
+    if (Array.isArray(images)) {
+      for (const item of images.slice(0, 4)) {
+        if (!item?.base64) continue;
+        const parsed = parseImagePayload(item.base64, item.mimeType);
+        if (parsed) {
+          imageParts.push({
+            inlineData: { mimeType: parsed.mimeType, data: parsed.data },
+          });
+        }
+      }
+    }
+
+    if (!cleanText && imageParts.length === 0 && !cleanTopic) {
+      res.status(400).json({
+        error: 'Select a course topic, upload notes, or enter a topic to generate Viva questions.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(501).json({
+        code: 'MISSING_API_KEY',
+        error: 'Gemini API key is not configured in AI Studio Settings > Secrets.',
+      });
+      return;
+    }
+
+    const safeCount = Math.max(2, Math.min(10, Number(questionCount) || 5));
+    const safeDiff: 'mixed' | 'easy' | 'medium' | 'hard' =
+      difficulty === 'easy' ||
+      difficulty === 'medium' ||
+      difficulty === 'hard' ||
+      difficulty === 'mixed'
+        ? difficulty
+        : 'medium';
+    const safeVivaType: 'theory' | 'lab_practical' | 'rapid_fire' =
+      vivaType === 'lab_practical' || vivaType === 'rapid_fire' ? vivaType : 'theory';
+    const safeTitle =
+      cleanTopic ||
+      (typeof title === 'string' && title.trim() ? title.trim().slice(0, 120) : 'University Course');
+
+    const vivaModeDirective =
+      safeVivaType === 'lab_practical'
+        ? 'VIVA STYLE — LAB & PRACTICAL DEFENSE: Ask practical "How would you implement/debug/verify X?", tracing code/circuit steps, complexity or hardware trade-offs, and failure edge cases (3-5 marks each).'
+        : safeVivaType === 'rapid_fire'
+        ? 'VIVA STYLE — RAPID-FIRE BOARD: Ask crisp, sharp 1-2 sentence conceptual precision questions testing instant recall and subtle distinctions (2-3 marks each).'
+        : 'VIVA STYLE — COURSE THEORY ORAL VIVA: Ask authentic university viva board questions probing deep understanding ("Why does X happen?", "What is the exact difference between A and B?", "When does this fail?") worth 3-5 marks each.';
+
+    const existingList = Array.isArray(existingQuestions)
+      ? existingQuestions
+          .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+          .slice(-25)
+      : [];
+
+    const prompt = [
+      cleanTopic
+        ? `Act as an external University Viva Board Examiner conducting an oral defense of ${safeCount} distinct questions on: "${cleanTopic}"${cleanText ? ' (grounded in the course material provided).' : '.'}`
+        : `Act as an external University Viva Board Examiner conducting an oral defense of ${safeCount} distinct questions for "${safeTitle}" (${subject || '1st Year 2nd Semester'}).`,
+      buildStudyLanguageInstruction(language),
+      buildDifficultyDirective(safeDiff),
+      vivaModeDirective,
+      'For EACH viva question, provide:',
+      '- question: natural spoken-style examiner prompt.',
+      '- marks: integer mark allocation (2, 3, 4, or 5).',
+      '- difficulty: "easy" | "medium" | "hard".',
+      '- topic: short subtopic tag.',
+      '- keyPointsToMention: 2-4 exact concepts/keywords the examiner listens for.',
+      '- idealVivaAnswer: crisp 3-5 sentence A+ spoken viva answer.',
+      '- followUpTrap: one sharp counter-question the examiner asks right after.',
+      '- hint: 1-sentence cue to help a nervous student start speaking.',
+      existingList.length > 0
+        ? `\nAvoid repeating:\n${existingList.map((q, i) => `${i + 1}. ${q.slice(0, 120)}`).join('\n')}`
+        : '',
+      cleanText ? `\n--- COURSE MATERIAL ---\n${cleanText}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const response = await callGeminiWithRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts: [...imageParts, { text: prompt }] },
+        config: {
+          systemInstruction: HUMAN_EDUCATOR_SYSTEM_INSTRUCTION,
+          maxOutputTokens: 12288,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    marks: { type: Type.INTEGER },
+                    difficulty: { type: Type.STRING },
+                    topic: { type: Type.STRING },
+                    keyPointsToMention: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    idealVivaAnswer: { type: Type.STRING },
+                    followUpTrap: { type: Type.STRING },
+                    hint: { type: Type.STRING },
+                  },
+                  required: [
+                    'question',
+                    'marks',
+                    'difficulty',
+                    'topic',
+                    'keyPointsToMention',
+                    'idealVivaAnswer',
+                    'followUpTrap',
+                    'hint',
+                  ],
+                },
+              },
+            },
+            required: ['questions'],
+          },
+        },
+      })
+    );
+
+    const parsed = parseGeminiJson<{
+      questions?: Array<{
+        question?: string;
+        marks?: number;
+        difficulty?: string;
+        topic?: string;
+        keyPointsToMention?: string[];
+        idealVivaAnswer?: string;
+        followUpTrap?: string;
+        hint?: string;
+      }>;
+    }>(response.text);
+
+    const questions = (parsed.questions || [])
+      .filter((q) => q?.question && q.question.trim().length > 0)
+      .slice(0, safeCount)
+      .map((q, idx) => {
+        const diff: 'easy' | 'medium' | 'hard' =
+          safeDiff !== 'mixed'
+            ? safeDiff
+            : q.difficulty === 'easy' || q.difficulty === 'hard' || q.difficulty === 'medium'
+            ? q.difficulty
+            : 'medium';
+        const safeMarks = Math.max(
+          2,
+          Math.min(10, Math.round(Number(q.marks) || (safeVivaType === 'rapid_fire' ? 2 : 4)))
+        );
+        return {
+          id: `viva-${Date.now()}-${idx}`,
+          question: q.question!.trim(),
+          marks: safeMarks,
+          difficulty: diff,
+          topic: (q.topic || safeTitle).trim(),
+          vivaType: safeVivaType,
+          keyPointsToMention: Array.isArray(q.keyPointsToMention)
+            ? q.keyPointsToMention.slice(0, 5).map((p) => String(p).trim())
+            : [],
+          idealVivaAnswer: (q.idealVivaAnswer || '').trim(),
+          followUpTrap: (q.followUpTrap || '').trim(),
+          hint: (q.hint || '').trim(),
+        };
+      });
+
+    const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
+    res.json({ title: safeTitle, totalMarks, questions });
+  } catch (err) {
+    console.error('Viva question generation error:', err);
+    const { status, code, message } = classifyGeminiHttpError(err);
+    res.status(status).json({ error: message, code });
+  }
+});
+
+app.post('/api/study-pack/grade-viva', async (req, res) => {
+  try {
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      'local';
+    if (isAiRateLimited(clientIp)) {
+      res.status(429).json({
+        error: 'Rate limit reached. Please wait a few seconds before grading the Viva sheet.',
+      });
+      return;
+    }
+
+    const {
+      title,
+      subject,
+      language = 'auto',
+      studyContext = '',
+      items = [],
+    } = req.body as {
+      title?: string;
+      subject?: string;
+      language?: string;
+      studyContext?: string;
+      items?: Array<{
+        questionId: string;
+        question: string;
+        marks: number;
+        keyPointsToMention?: string[];
+        idealVivaAnswer?: string;
+        studentAnswer?: string;
+        answerImageBase64?: string;
+      }>;
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: 'Viva questions and student responses are required for grading.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(501).json({
+        code: 'MISSING_API_KEY',
+        error: 'Gemini API key is not configured in AI Studio Settings > Secrets.',
+      });
+      return;
+    }
+
+    const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+    const itemBlocks = items.slice(0, 10).map((item, idx) => {
+      let imgTag = '';
+      if (item.answerImageBase64) {
+        const parsedImg = parseImagePayload(item.answerImageBase64);
+        if (parsedImg) {
+          imageParts.push({
+            inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.data },
+          });
+          imgTag = `\n[Student also drew/wrote Viva Note Image #${imageParts.length} for V${idx + 1} — read and evaluate that diagram/proof too.]`;
+        }
+      }
+      const typed = (item.studentAnswer || '').trim();
+      return [
+        `=== VIVA Q${idx + 1} (id: "${item.questionId}", Max Marks: ${item.marks}) ===`,
+        `Examiner Asked: ${item.question}`,
+        item.keyPointsToMention?.length
+          ? `Expected Key Points: ${item.keyPointsToMention.join(' | ')}`
+          : '',
+        item.idealVivaAnswer ? `Ideal Viva Model: ${item.idealVivaAnswer.slice(0, 700)}` : '',
+        `Student's Viva Answer: ${typed || '(No typed/spoken answer submitted)'}${imgTag}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    });
+
+    const prompt = [
+      `You are evaluating a university student's Oral/Written Viva Board examination for "${title || 'Course Viva'}" (${subject || '1st Year 2nd Semester'}).`,
+      buildStudyLanguageInstruction(language),
+      studyContext ? `\nCourse Reference Material:\n${studyContext.slice(0, 8000)}` : '',
+      '\nEvaluate EVERY Viva response carefully like a real university Viva Board ("Viva Khata Grading"), rewarding conceptual clarity, technical accuracy, and directness (0.5 increments allowed; 0 if blank/irrelevant):',
+      '- questionId: exact question id string.',
+      '- marksAwarded: number between 0 and Max Marks.',
+      '- verdict: "Distinction" | "Confident" | "Partial" | "Weak".',
+      '- clarityScore: integer 1-10 (how direct and structured the answer was).',
+      '- depthScore: integer 1-10 (conceptual depth and precision).',
+      '- whatWorked: 1-3 specific strengths in the student response.',
+      '- missingPoints: 1-3 key concepts or nuances the student missed.',
+      '- examinerFeedback: 1-2 crisp viva board examiner remarks.',
+      '- idealVivaAnswer: crisp 3-5 sentence A+ spoken viva model answer.',
+      '- nextCounterQuestion: 1 realistic follow-up counter-question the examiner would ask next.',
+      '- overallBoardRemark: 2-3 sentences summarizing the overall Viva Board performance.',
+      `\n${itemBlocks.join('\n\n')}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const response = await callGeminiWithRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts: [...imageParts, { text: prompt }] },
+        config: {
+          systemInstruction: HUMAN_EDUCATOR_SYSTEM_INSTRUCTION,
+          maxOutputTokens: 14336,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              overallBoardRemark: { type: Type.STRING },
+              grades: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    questionId: { type: Type.STRING },
+                    marksAwarded: { type: Type.NUMBER },
+                    verdict: { type: Type.STRING },
+                    clarityScore: { type: Type.INTEGER },
+                    depthScore: { type: Type.INTEGER },
+                    whatWorked: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    missingPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    examinerFeedback: { type: Type.STRING },
+                    idealVivaAnswer: { type: Type.STRING },
+                    nextCounterQuestion: { type: Type.STRING },
+                  },
+                  required: [
+                    'questionId',
+                    'marksAwarded',
+                    'verdict',
+                    'clarityScore',
+                    'depthScore',
+                    'whatWorked',
+                    'missingPoints',
+                    'examinerFeedback',
+                    'idealVivaAnswer',
+                    'nextCounterQuestion',
+                  ],
+                },
+              },
+            },
+            required: ['overallBoardRemark', 'grades'],
+          },
+        },
+      })
+    );
+
+    const parsed = parseGeminiJson<{
+      overallBoardRemark?: string;
+      grades?: Array<{
+        questionId?: string;
+        marksAwarded?: number;
+        verdict?: string;
+        clarityScore?: number;
+        depthScore?: number;
+        whatWorked?: string[];
+        missingPoints?: string[];
+        examinerFeedback?: string;
+        idealVivaAnswer?: string;
+        nextCounterQuestion?: string;
+      }>;
+    }>(response.text);
+
+    const validVerdicts = new Set(['Distinction', 'Confident', 'Partial', 'Weak']);
+    const normalizedGrades = items.map((item, idx) => {
+      const match =
+        parsed.grades?.find((g) => g.questionId === item.questionId) ||
+        parsed.grades?.[idx];
+      const maxMarks = Math.max(1, Number(item.marks) || 4);
+      const rawScore = Number(match?.marksAwarded ?? 0);
+      const hasContent =
+        (item.studentAnswer || '').trim().length > 0 || Boolean(item.answerImageBase64);
+      const clampedScore = hasContent
+        ? Math.max(0, Math.min(maxMarks, Math.round(rawScore * 2) / 2))
+        : 0;
+      const pct = clampedScore / maxMarks;
+      const fallbackVerdict =
+        pct >= 0.88
+          ? 'Distinction'
+          : pct >= 0.68
+          ? 'Confident'
+          : pct >= 0.38
+          ? 'Partial'
+          : 'Weak';
+      const verdict = (
+        match?.verdict && validVerdicts.has(match.verdict)
+          ? match.verdict
+          : fallbackVerdict
+      ) as 'Distinction' | 'Confident' | 'Partial' | 'Weak';
+
+      return {
+        questionId: item.questionId,
+        marksAwarded: clampedScore,
+        maxMarks,
+        verdict,
+        clarityScore: hasContent
+          ? Math.max(1, Math.min(10, Math.round(Number(match?.clarityScore) || Math.round(pct * 9 + 1))))
+          : 1,
+        depthScore: hasContent
+          ? Math.max(1, Math.min(10, Math.round(Number(match?.depthScore) || Math.round(pct * 8 + 1))))
+          : 1,
+        whatWorked: Array.isArray(match?.whatWorked) ? match!.whatWorked : [],
+        missingPoints: Array.isArray(match?.missingPoints)
+          ? match!.missingPoints
+          : !hasContent
+          ? ['Question was skipped during Viva.']
+          : [],
+        examinerFeedback:
+          (match?.examinerFeedback || '').trim() ||
+          (hasContent
+            ? 'Evaluated for viva clarity and conceptual accuracy.'
+            : 'No answer provided.'),
+        idealVivaAnswer: (match?.idealVivaAnswer || item.idealVivaAnswer || '').trim(),
+        nextCounterQuestion:
+          (match?.nextCounterQuestion || '').trim() ||
+          'Can you give one practical boundary case where this behavior changes?',
+      };
+    });
+
+    const totalAwarded =
+      Math.round(normalizedGrades.reduce((s, g) => s + g.marksAwarded, 0) * 2) / 2;
+    const totalMax = normalizedGrades.reduce((s, g) => s + g.maxMarks, 0);
+    const percentage = totalMax > 0 ? Math.round((totalAwarded / totalMax) * 100) : 0;
+    const letterGrade =
+      percentage >= 80
+        ? 'A+'
+        : percentage >= 75
+        ? 'A'
+        : percentage >= 70
+        ? 'A-'
+        : percentage >= 65
+        ? 'B+'
+        : percentage >= 60
+        ? 'B'
+        : percentage >= 55
+        ? 'B-'
+        : percentage >= 50
+        ? 'C+'
+        : percentage >= 45
+        ? 'C'
+        : percentage >= 40
+        ? 'D'
+        : 'F';
+
+    res.json({
+      totalAwarded,
+      totalMax,
+      percentage,
+      letterGrade,
+      overallBoardRemark:
+        (parsed.overallBoardRemark || '').trim() ||
+        `Evaluated ${normalizedGrades.length} Viva response(s): ${totalAwarded}/${totalMax} (${percentage}%).`,
+      grades: normalizedGrades,
+      gradedAt: Date.now(),
+    });
+  } catch (err) {
+    console.error('Grade viva error:', err);
     const { status, code, message } = classifyGeminiHttpError(err);
     res.status(status).json({ error: message, code });
   }

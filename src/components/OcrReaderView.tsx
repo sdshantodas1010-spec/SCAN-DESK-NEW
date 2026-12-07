@@ -282,7 +282,7 @@ export const OcrReaderView: React.FC<OcrReaderViewProps> = ({ documents }) => {
               {(
                 [
                   { id: 'text', label: 'Clean Text OCR', icon: ScanText },
-                  { id: 'table', label: 'Table / Receipt to CSV', icon: Table2 },
+                  { id: 'table', label: 'Tables & Lists to CSV', icon: Table2 },
                   { id: 'translate', label: 'Translate Scan', icon: Languages },
                 ] as const
               ).map((m) => {
